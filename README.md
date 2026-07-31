@@ -47,46 +47,74 @@ Requires Node ≥ 20 and a working local `claude` install (interactive `claude -
 
 agentline sets no backend config of its own. Point your local `claude` at Bedrock first (either `claude` → `/setup-bedrock`, which writes to `~/.claude/settings.json`, or export `CLAUDE_CODE_USE_BEDROCK=1` + `AWS_REGION`), confirm `claude` works, then run agentline in that same environment.
 
-## Roadmap
+## TODO — road to usable
 
-Gaps found by comparing against mature bridges — [OpenClaw](https://github.com/openclaw/openclaw)'s
-Slack channel plugin (~29 platforms, deep per-platform hardening) and
-[afk-code](https://github.com/clharman/afk-code) (Claude Code → Telegram/Discord/Slack).
+Derived from reading the source of the two closest prior projects; see
+[docs/comparison.md](./docs/comparison.md) for the full analysis and the
+architectural caveat (afk-code drives a PTY and sends *keystrokes*, so its
+command set doesn't port directly — the capabilities do, via SDK options).
 
-**Security — do these before running unattended**
+### M1 — Reliable delivery (blocks everyday use)
 
-- [x] **Sender authorization.** Any workspace member who can DM the app gets
-      shell on the host. Restrict to an allowlist. (OpenClaw: `group-policy.ts`)
-- [ ] **Approver authorization.** Anyone who can see an approval card can tap
-      it, including a user who didn't start the turn. (OpenClaw: `approval-auth.ts`)
-- [ ] **Scope "Always allow" to a command, not a tool.** Approving `Bash` once
-      currently grants unrestricted shell for the session; Claude Code's own
-      rules are scoped (`Bash(ls *)`).
-- [ ] **Fix `sessionKey: "pending"`.** The first approval of a thread is
-      recorded before the session id is known, so "Always allow" lands under
-      the wrong key.
+Right now a long answer or a chatty turn can fail the Slack call outright.
+Until this is done, nothing else can be trusted.
 
-**Reliability**
+- [ ] **Chunk outgoing text** to Slack's limits before sending.
+      (afk-code: `chunkMessage()`, `MAX_MESSAGE_LENGTH = 4000`; OpenClaw: `limits.ts`)
+- [ ] **Send queue with pacing + retry** on 429/5xx, instead of one unpaced
+      `appendStream` per block. (afk-code: 100ms between chunks)
+- [ ] **Markdown fallback** — degrade to plain text rather than failing when
+      the model emits markup Slack won't parse. (OpenClaw: `blocks-fallback.ts`)
+- [ ] **Truncate oversized tool output** in task-card details.
 
-- [ ] **Message limits and chunking.** Slack caps text length; long tool output
-      or a large answer will fail the call outright. (OpenClaw: `limits.ts`)
-- [ ] **Typed error handling + retries** for rate limits and transient Slack
-      failures. (OpenClaw: `errors.ts`)
-- [ ] **Reconnect handling.** Socket Mode drops; in-flight approvals should
-      survive or fail closed with a visible message.
-- [ ] **Graceful shutdown** — deny pending approvals and close open streams.
-- [ ] **Block fallback text** so notifications and screen readers render.
-      (OpenClaw: `blocks-fallback.ts`)
+### M2 — Control (needed to run it unattended)
 
-**Features (parity with afk-code)**
+- [ ] **Interrupt a running turn** (`AbortController` on the SDK query — not a
+      keystroke). A runaway agent with shell access currently can't be stopped.
+- [ ] **Scope "Always allow" to a command, not a whole tool.** Approving `Bash`
+      once grants unrestricted shell for the session; Claude Code's own rules
+      are scoped (`Bash(ls *)`).
+- [ ] **Fix `sessionKey: "pending"`** — the first approval of a thread is keyed
+      before the session id exists, so always-allow lands under the wrong key.
+- [ ] **Graceful shutdown** — deny pending approvals, close open streams.
 
-- [ ] **Interrupt a running turn.** No way to stop a runaway agent today.
-- [ ] **Slash commands**: `/sessions`, `/model`, `/compact`, `/mode`.
-- [ ] **Image and file output** — surface artifacts the agent writes.
-- [ ] **Read-only mirror mode.** Tail an existing session into Slack with no
-      credentials at all — different, much lower-risk security posture.
+### M3 — Usability (needed by anyone who didn't build it)
+
+- [ ] `/help` — the interface is currently undiscoverable.
+- [ ] `/sessions` — list threads ↔ sessions; name them. (afk-code auto-selects
+      when only one exists)
+- [ ] `/model` — switch model per thread (SDK `model` option).
+- [ ] `/mode` — switch `permissionMode` (e.g. `plan` for read-only work).
+- [ ] `/compact` — long threads will otherwise exhaust context with no recourse.
+- [ ] **Notification hygiene** — distinguish "needs you" from progress noise.
+
+### M4 — Reach
+
+- [ ] **Image and file output** — charts, screenshots, generated artifacts are
+      invisible today. (afk-code extracts images and uploads with a path caption)
+- [ ] **`doctor` command** validating config, scopes, and auth before first run.
+      We lost real time to a missing `im:history` scope that this would catch.
+      (OpenClaw: `doctor.ts`)
+- [ ] **Read-only mirror mode** — tail an existing session into Slack with *no*
+      credentials at all. Much lower-risk posture, and matches the repo name.
+- [ ] **Reconnect handling** — Socket Mode drops; in-flight approvals should
+      survive or fail closed visibly.
 - [ ] `app_context_changed` handling for context-aware replies.
-- [ ] **`doctor` command** to validate config/scopes/auth before first run.
+
+### Done
+
+- [x] Sender authorization — an allowlist gates who can drive the agent, failing
+      closed. (OpenClaw: `group-policy.ts`)
+- [x] Approver authorization — anyone who can see a card could otherwise tap it.
+      (OpenClaw: `approval-auth.ts`)
+- [x] Native `agent_view` timeline with task cards — every peer predates this API
+      and simulates streaming with `postMessage` + repeated `update`.
+- [x] Three-way approval gate (allow-once / always-allow / deny), verified
+      end to end with a live button tap.
+- [x] Shared session store — a thread maps to a real session id and prints its
+      own `claude --resume` command.
+- [x] Third-party inference by construction (Bedrock/Vertex/Mantle), the
+      differentiator neither peer offers.
 
 ## Testing
 
