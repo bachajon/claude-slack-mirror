@@ -1,6 +1,61 @@
 import type { WebClient } from "@slack/web-api";
 import type { AnyBlock } from "@slack/types";
 import type { AnyChunk } from "@slack/types";
+import { chunkText, truncateDetail, MAX_STREAM_CHARS } from "./limits.js";
+
+/** Minimum gap between Slack calls, mirroring afk-code's 100ms chunk pacing. */
+const MIN_SEND_INTERVAL_MS = 120;
+const MAX_RETRIES = 3;
+
+/** Approximate character cost of a chunk batch, for rollover accounting. */
+function chunkSize(chunks: AnyChunk[]): number {
+  let total = 0;
+  for (const chunk of chunks) {
+    if (chunk.type === "markdown_text") total += chunk.text.length;
+    else if (chunk.type === "task_update") {
+      total += (chunk.title?.length ?? 0) + (chunk.details?.length ?? 0) + 40;
+    } else total += 200; // blocks: rough allowance
+  }
+  return total;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * How long to wait before retrying, or null if the error isn't retryable.
+ *
+ * Rate limits and transient server errors are worth retrying; a malformed
+ * request (`invalid_blocks`, `streaming_mode_mismatch`) will fail identically
+ * every time and should surface immediately.
+ */
+function retryDelayMs(error: unknown, attempt: number): number | null {
+  if (attempt >= MAX_RETRIES) return null;
+  const e = error as {
+    code?: string;
+    data?: { error?: string; response_metadata?: { messages?: string[] } };
+    retryAfter?: number;
+    headers?: Record<string, string>;
+  };
+
+  if (e?.code === "slack_webapi_rate_limited" || e?.data?.error === "ratelimited") {
+    const retryAfter =
+      e.retryAfter ?? Number(e.headers?.["retry-after"] ?? e.headers?.["Retry-After"]);
+    return Number.isFinite(retryAfter) && retryAfter > 0
+      ? retryAfter * 1000
+      : 1000 * 2 ** attempt;
+  }
+
+  // Transient transport/server failures.
+  if (e?.code === "slack_webapi_request_error" || e?.code === "slack_webapi_platform_error") {
+    const slackError = e.data?.error ?? "";
+    if (/internal_error|service_unavailable|fatal_error|timeout/.test(slackError)) {
+      return 500 * 2 ** attempt;
+    }
+  }
+  return null;
+}
 
 /**
  * Thin wrapper over Slack's agent streaming API
@@ -16,11 +71,55 @@ export class Timeline {
   #channel: string;
   #threadTs: string;
   #ts: string | undefined;
+  /** Serializes sends: stream chunks must arrive in order. */
+  #queue: Promise<unknown> = Promise.resolve();
+  #lastSendAt = 0;
+  #starting: Promise<void> | undefined;
+  /** Chars accumulated in the current stream; drives rollover. */
+  #streamedChars = 0;
 
   constructor(client: WebClient, channel: string, threadTs: string) {
     this.#client = client;
     this.#channel = channel;
     this.#threadTs = threadTs;
+  }
+
+  /**
+   * Run an API call with pacing and retry.
+   *
+   * A busy turn emits many appends in quick succession; without pacing that
+   * trips Slack's per-channel rate limit, and a 429 mid-stream would otherwise
+   * lose a chunk. Honors `Retry-After` when Slack supplies it.
+   */
+  async #call<T>(fn: () => Promise<T>): Promise<T> {
+    const since = Date.now() - this.#lastSendAt;
+    if (since < MIN_SEND_INTERVAL_MS) {
+      await delay(MIN_SEND_INTERVAL_MS - since);
+    }
+
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
+      try {
+        const result = await fn();
+        this.#lastSendAt = Date.now();
+        return result;
+      } catch (error) {
+        lastError = error;
+        const wait = retryDelayMs(error, attempt);
+        if (wait === null) throw error;
+        await delay(wait);
+      }
+    }
+    throw lastError;
+  }
+
+  /** Queue a call so ordering is preserved across concurrent callers. */
+  #enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.#queue.catch(() => {}).then(() => this.#call(fn));
+    // Swallow on the chain itself so one failure doesn't poison the queue;
+    // the returned promise still rejects for the caller.
+    this.#queue = next.catch(() => {});
+    return next;
   }
 
   get ts(): string | undefined {
@@ -34,15 +133,33 @@ export class Timeline {
   /** Opens the stream. `task_display_mode: "timeline"` renders per-step cards. */
   async start(initialText = ""): Promise<void> {
     if (this.#ts) return;
-    const res = await this.#client.chat.startStream({
-      channel: this.#channel,
-      thread_ts: this.#threadTs,
-      task_display_mode: "timeline",
-      ...(initialText
-        ? { chunks: [{ type: "markdown_text", text: initialText }] as never }
-        : {}),
-    });
-    this.#ts = res.ts as string | undefined;
+    // Dedupe concurrent opens: several callers may hit #ensureOpen at once.
+    if (this.#starting) return this.#starting;
+
+    this.#starting = (async () => {
+      const res = await this.#call(() =>
+        this.#client.chat.startStream({
+          channel: this.#channel,
+          thread_ts: this.#threadTs,
+          task_display_mode: "timeline",
+          ...(initialText
+            ? {
+                chunks: [
+                  { type: "markdown_text", text: chunkText(initialText)[0] ?? "" },
+                ] as never,
+              }
+            : {}),
+        }),
+      );
+      this.#ts = res.ts as string | undefined;
+      this.#streamedChars = initialText.length;
+    })();
+
+    try {
+      await this.#starting;
+    } finally {
+      this.#starting = undefined;
+    }
   }
 
   /**
@@ -56,7 +173,11 @@ export class Timeline {
   async text(markdown: string): Promise<void> {
     if (!markdown) return;
     await this.#ensureOpen();
-    await this.#chunks([{ type: "markdown_text", text: markdown }]);
+    // Slack rejects oversized payloads rather than truncating, so long model
+    // output has to be split before it goes anywhere near the API.
+    for (const piece of chunkText(markdown)) {
+      await this.#chunks([{ type: "markdown_text", text: piece }]);
+    }
   }
 
   /**
@@ -73,7 +194,14 @@ export class Timeline {
     output?: string;
   }): Promise<void> {
     await this.#ensureOpen();
-    await this.#chunks([{ type: "task_update", ...task }]);
+    await this.#chunks([
+      {
+        type: "task_update",
+        ...task,
+        ...(task.details ? { details: truncateDetail(task.details) } : {}),
+        ...(task.output ? { output: truncateDetail(task.output) } : {}),
+      },
+    ]);
   }
 
   /**
@@ -102,22 +230,61 @@ export class Timeline {
     // Clear first: if the API call fails, we must not try to close it again
     // (e.g. from an error handler) and mask the original error.
     this.#ts = undefined;
-    await this.#client.chat.stopStream({
-      channel: this.#channel,
-      ts,
-      ...(final?.markdown
-        ? { chunks: [{ type: "markdown_text", text: final.markdown }] as never }
-        : {}),
-      ...(final?.blocks ? { blocks: final.blocks as never } : {}),
-    });
+
+    // Only the last piece can ride along on stopStream; anything longer is
+    // appended first so nothing is dropped at the end of a turn.
+    const pieces = final?.markdown ? chunkText(final.markdown) : [];
+    const tail = pieces.pop();
+    for (const piece of pieces) {
+      await this.#enqueue(() =>
+        this.#client.chat.appendStream({
+          channel: this.#channel,
+          ts,
+          chunks: [{ type: "markdown_text", text: piece }] as never,
+        }),
+      );
+    }
+
+    await this.#enqueue(() =>
+      this.#client.chat.stopStream({
+        channel: this.#channel,
+        ts,
+        ...(tail ? { chunks: [{ type: "markdown_text", text: tail }] as never } : {}),
+        ...(final?.blocks ? { blocks: final.blocks as never } : {}),
+      }),
+    );
+  }
+
+  /**
+   * Roll over to a fresh stream when the current one is near Slack's
+   * per-message ceiling.
+   *
+   * The limit applies to the message's accumulated content, not to individual
+   * appends, so a long turn has to be spread across several messages in the
+   * thread. Without this, a verbose turn dies mid-answer with `msg_too_long`
+   * and the user sees a truncated response with no explanation.
+   */
+  async #rollIfNeeded(incoming: number): Promise<void> {
+    if (!this.#ts) return;
+    if (this.#streamedChars + incoming <= MAX_STREAM_CHARS) return;
+
+    await this.stop({ markdown: "_…continued below_" });
+    this.#streamedChars = 0;
+    await this.start();
   }
 
   async #chunks(chunks: AnyChunk[]): Promise<void> {
-    await this.#client.chat.appendStream({
-      channel: this.#channel,
-      ts: this.#ts!,
-      chunks: chunks as never,
-    });
+    const size = chunkSize(chunks);
+    await this.#rollIfNeeded(size);
+    const ts = this.#ts!;
+    this.#streamedChars += size;
+    await this.#enqueue(() =>
+      this.#client.chat.appendStream({
+        channel: this.#channel,
+        ts,
+        chunks: chunks as never,
+      }),
+    );
   }
 
   async #ensureOpen(): Promise<void> {

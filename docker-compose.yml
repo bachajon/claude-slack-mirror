@@ -10,7 +10,14 @@
 
 services:
   agentline:
-    build: .
+    build:
+      context: .
+      args:
+        # Run as you inside the container, so files the agent writes into the
+        # mounted project and session store aren't root-owned on the host.
+        #   UID=$(id -u) GID=$(id -g) docker compose up --build
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
     env_file: .env
     environment:
       # Overrides whatever .env says, so the container path is authoritative.
@@ -24,10 +31,10 @@ services:
       # Note this exposes every project's transcripts, not just this one.
       # Narrow it to ${HOME}/.claude/projects if you don't need settings
       # inheritance and would rather not share the rest.
-      - ${HOME}/.claude:/root/.claude
+      - ${HOME}/.claude:/home/agent/.claude
       # The project itself, at the identical absolute path (see above).
       - ${AGENTLINE_PROJECT}:${AGENTLINE_PROJECT}
       # Thread -> session mapping, so restarts don't orphan Slack threads.
-      - ${HOME}/.agentline:/root/.agentline
+      - ${HOME}/.agentline:/home/agent/.agentline
     # Socket Mode is outbound-only: no ports to publish, nothing to expose.
     restart: unless-stopped
