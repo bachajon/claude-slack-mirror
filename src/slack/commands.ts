@@ -19,8 +19,8 @@ export interface ThreadOverrides {
 
 export interface CommandContext {
   cwd: string;
-  /** Bind this thread to an existing session id. */
-  attach: (sessionId: string) => Promise<void>;
+  /** Bind this thread to an existing session, in the directory it lives in. */
+  attach: (sessionId: string, cwd: string) => Promise<void>;
   /** Currently bound session, if any. */
   currentSessionId: () => Promise<string | undefined>;
   overrides: ThreadOverrides;
@@ -82,23 +82,33 @@ export async function handleCommand(
   const attach = /^attach\s+([0-9a-f-]{36})$/i.exec(input);
   if (attach) {
     const sessionId = attach[1]!;
-    // Verify before binding: attaching to a nonexistent id would otherwise
-    // fail confusingly on the next turn, as a silently-fresh session.
-    const info = await getSessionInfo(sessionId, { dir: ctx.cwd });
+    // Search every project, not just this one: the session you want to adopt
+    // often belongs to a different directory (a desktop-app conversation, a
+    // different repo). Omitting `dir` makes the SDK search all of them.
+    const info = await getSessionInfo(sessionId);
     if (!info) {
       return {
         text:
-          `No session \`${sessionId}\` in \`${ctx.cwd}\`.\n` +
-          `Sessions are keyed by working directory — one from a different project won't be found here. Try \`sessions\`.`,
+          `No session \`${sessionId}\` found on this machine.\n` +
+          "Run `sessions` to list recent ones for this project.",
       };
     }
-    await ctx.attach(sessionId);
+
+    // Sessions are keyed by encoded cwd, so the thread has to run turns in the
+    // directory the session belongs to — otherwise `resume` looks in the wrong
+    // place and silently starts a fresh conversation.
+    const sessionCwd = info.cwd ?? ctx.cwd;
+    await ctx.attach(sessionId, sessionCwd);
     const title = info.customTitle ?? info.summary ?? "untitled";
+    const elsewhere =
+      sessionCwd !== ctx.cwd
+        ? `\n:file_folder: This session lives in \`${sessionCwd}\`, so this thread will run there instead of the default project.`
+        : "";
     return {
       text:
-        `Attached to \`${sessionId}\`\n_${title}_\n\n` +
-        `Next message continues that session. Note this thread now *writes to* it — ` +
-        `the same transcript \`claude --resume\` opens.`,
+        `Attached to \`${sessionId}\`\n_${title}_${elsewhere}\n\n` +
+        "Next message continues that session. This thread now *writes to* it — " +
+        "the same transcript `claude --resume` opens.",
     };
   }
   if (/^attach\b/i.test(input)) {

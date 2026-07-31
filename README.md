@@ -131,9 +131,13 @@ from your phone. The SDK exposes everything needed —
 `listSessions({dir})`, `getSessionInfo(id)`, `getSessionMessages(id, {limit, offset})`,
 `forkSession(id, {upToMessageId, title})`.
 
-- [x] **Attach** an existing session id to a Slack thread — `attach <id>`.
-      Verifies the id exists in the project first, since binding a bad one
-      would surface later as a confusingly-fresh session.
+- [x] **Attach** an existing session to a Slack thread — `attach <id>`.
+      Searches *all* projects, not just the agent's own: the session you want
+      is often from elsewhere (a desktop-app conversation, another repo). The
+      session's own `cwd` is recorded with the binding and used for that
+      thread's turns, because sessions are keyed by encoded working directory
+      — resuming from the wrong one silently starts a fresh conversation
+      instead of failing.
 - [x] **`sessions` picker** — lists recent sessions for the agent's cwd with
       title and age, so you can pick one without knowing UUIDs.
 - [ ] **Fork-on-attach (default).** Driving a long session from Slack mutates
