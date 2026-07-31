@@ -72,8 +72,12 @@ command set doesn't port directly — the capabilities do, via SDK options).
 
 ### M2 — Control (needed to run it unattended)
 
-- [ ] **Interrupt a running turn** (`AbortController` on the SDK query — not a
-      keystroke). A runaway agent with shell access currently can't be stopped.
+- [x] **Interrupt a running turn.** Send `stop` (or interrupt/cancel/abort) in
+      the thread. Handled *before* the turn lock is taken — a running turn holds
+      that lock, so a queued stop would only be read after the thing it was
+      meant to stop had finished. Uses the SDK's `query.close()`; `interrupt()`
+      needs streaming-input mode, which we don't use yet.
+      Verified: a `sleep 45` turn aborts in ~6s without completing.
 - [x] **Scope "Always allow" to a command, not a whole tool.** Approving
       `git status` now grants `Bash(git)`, not all of `Bash`. Commands
       containing shell metacharacters get no scope at all and stay

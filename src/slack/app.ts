@@ -35,6 +35,12 @@ export function createApp(config: Config): InstanceType<typeof App> {
   const approvals = new ApprovalRegistry(config.approvalTimeoutMs);
   const sessions = new SessionStore(config.stateDir);
 
+  /** In-flight turns, so a later message can abort one. */
+  const activeTurns = new Map<string, { close: () => void }>();
+
+  /** Words that mean "stop", checked before the turn lock is taken. */
+  const STOP_PATTERN = /^\s*(stop|interrupt|cancel|abort|halt)\s*!*\s*$/i;
+
   // Serialize turns per thread so a rapid second message can't race the first
   // into the same session (Claude's transcript is single-writer).
   const threadLocks = new Map<string, Promise<unknown>>();
@@ -88,11 +94,35 @@ export function createApp(config: Config): InstanceType<typeof App> {
       return;
     }
 
-    console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
-
     // Slack agent DMs thread off the first message; fall back to its ts.
     const threadTs = e.thread_ts ?? e.ts;
     const lockKey = SessionStore.key(e.channel, threadTs);
+
+    // Interrupt is handled BEFORE the turn lock. A running turn holds that
+    // lock for its whole duration, so a queued "stop" would only be read
+    // after the thing it was meant to stop had already finished.
+    if (STOP_PATTERN.test(e.text)) {
+      const active = activeTurns.get(lockKey);
+      console.log(`[stop] requested; active=${Boolean(active)}`);
+      if (active) {
+        active.close();
+        approvals.denyAll(lockKey);
+        await client.chat.postMessage({
+          channel: e.channel,
+          thread_ts: threadTs,
+          text: ":octagonal_sign: Stopped. The agent was interrupted mid-turn.",
+        });
+      } else {
+        await client.chat.postMessage({
+          channel: e.channel,
+          thread_ts: threadTs,
+          text: "Nothing is running in this thread right now.",
+        });
+      }
+      return;
+    }
+
+    console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
 
     await withThreadLock(lockKey, async () => {
       await client.assistant.threads.setStatus({
@@ -128,6 +158,7 @@ export function createApp(config: Config): InstanceType<typeof App> {
             approvals,
             sessionKey: lockKey,
             notifyUserId: e.user,
+            onQuery: (handle) => activeTurns.set(lockKey, handle),
             postApproval,
           },
           timeline,
@@ -147,19 +178,21 @@ export function createApp(config: Config): InstanceType<typeof App> {
           ? `\n\n_Resume locally:_ \`cd ${config.cwd} && claude --resume ${result.sessionId}\``
           : undefined;
 
-        await timeline.stop(
-          footer
+        const closing = result.interrupted
+          ? { markdown: "_Interrupted._" }
+          : footer
             ? { markdown: footer }
             : result.finalText
               ? undefined
-              : { markdown: "_(done)_" },
-        );
+              : { markdown: "_(done)_" };
+        await timeline.stop(closing);
       } catch (error) {
         approvals.denyAll(lockKey);
         await timeline.stop({
           markdown: `:warning: Error: ${(error as Error).message}`,
         });
       } finally {
+        activeTurns.delete(lockKey);
         await client.assistant.threads
           .setStatus({ channel_id: e.channel, thread_ts: threadTs, status: "" })
           .catch(() => {});

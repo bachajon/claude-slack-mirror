@@ -123,6 +123,42 @@ async function main(): Promise<void> {
     `resumed session retained context (got: ${second.finalText.slice(0, 80)})`,
   );
 
+  // --- Turn 3: interrupt -------------------------------------------------
+  // A runaway agent with shell access has to be stoppable, so this asserts an
+  // in-flight turn actually aborts rather than running to completion.
+  console.log("\nTurn 3: interrupt a long-running turn");
+  const timeline3 = new StubTimeline();
+  const startedAt = Date.now();
+  let closed = false;
+
+  const third = await runTurn(
+    {
+      cwd,
+      operatorEnvKeys,
+      approvals,
+      sessionKey: "smoke-interrupt",
+      postApproval,
+      onQuery: (handle) => {
+        // Give the turn a moment to actually start before aborting it.
+        setTimeout(() => {
+          closed = true;
+          handle.close();
+        }, 4000);
+      },
+    },
+    timeline3 as unknown as Timeline,
+    { prompt: "Use the Bash tool to run exactly: sleep 45 && echo should-not-finish" },
+  );
+
+  const elapsed = Date.now() - startedAt;
+  assert(closed, "close() was invoked");
+  assert(third.interrupted, "run reported interrupted");
+  assert(elapsed < 40_000, `returned promptly (${Math.round(elapsed / 1000)}s, well under the 45s sleep)`);
+  assert(
+    !third.finalText.includes("should-not-finish"),
+    "the interrupted command did not complete",
+  );
+
   console.log(
     process.exitCode ? "\nFAILURES above." : "\nAll agent-path assertions passed.",
   );
