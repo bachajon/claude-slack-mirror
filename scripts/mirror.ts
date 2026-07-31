@@ -76,7 +76,7 @@ async function main(): Promise<void> {
       if (!rendered) return;
       for (const piece of chunkText(rendered)) {
         await client.chat
-          .postMessage({ channel, thread_ts: threadTs, text: piece })
+          .postMessage({ channel, thread_ts: threadTs, markdown_text: piece })
           .catch((error) => console.error("post failed:", error.message));
       }
     },

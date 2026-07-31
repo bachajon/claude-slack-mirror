@@ -87,8 +87,12 @@ export function createApp(config: Config): AgentlineApp {
         const rendered = formatEntry(entry);
         if (!rendered) return;
         for (const piece of chunkText(rendered)) {
+          // markdown_text, not text: the legacy `text` field is Slack mrkdwn,
+          // where **bold** and ## headings render as literal characters. Turns
+          // driven from Slack already stream as markdown chunks, so using it
+          // here makes both directions render identically.
           await app.client.chat
-            .postMessage({ channel, thread_ts: threadTs, text: piece })
+            .postMessage({ channel, thread_ts: threadTs, markdown_text: piece })
             .catch(() => {});
         }
       },
