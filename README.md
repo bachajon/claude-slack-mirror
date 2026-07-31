@@ -131,7 +131,9 @@ of silently applying them to the wrong place.
       that `acceptEdits` stops prompting for file edits.
 - [x] `/agentline` slash command for `help`, `sessions`, `stop` (see the
       thread-context limitation above).
-- [ ] `compact` — long threads will otherwise exhaust context with no recourse.
+- [x] `compact` — summarizes the conversation to free context. Runs as a turn
+      rather than a direct reply, because it is Claude Code's own slash
+      command; the reply confirms when a compaction boundary was emitted.
 - [ ] **Notification hygiene** — distinguish "needs you" from progress noise.
 
 ### M4 — Adopt an existing session

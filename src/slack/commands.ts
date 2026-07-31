@@ -27,8 +27,14 @@ export interface CommandContext {
 }
 
 export interface CommandResult {
-  /** Message to post back. */
-  text: string;
+  /** Message to post back, if the command answers directly. */
+  text?: string;
+  /**
+   * Prompt to run against the agent instead of replying. Used by commands
+   * that are really instructions to Claude Code itself (`/compact`), which
+   * have to go through a turn rather than being answered here.
+   */
+  prompt?: string;
 }
 
 const HELP = `*agentline commands*
@@ -147,6 +153,11 @@ export async function handleCommand(
   }
   if (/^attach\b/i.test(input)) {
     return { text: "Usage: `attach <session-id>` — run `sessions` to see ids." };
+  }
+
+  if (/^compact$/i.test(input)) {
+    // Claude Code's own slash command; it must run as a turn.
+    return { prompt: "/compact" };
   }
 
   const model = /^model\s+(\S+)$/i.exec(input);
