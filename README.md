@@ -206,6 +206,25 @@ from your phone. The SDK exposes everything needed —
 
 ### M5 — Deployment
 
+Two modes, because tool calls run wherever the SDK spawns `claude` — a
+process can't spawn across the container boundary (that would be a sandbox
+escape), so this is a real fork, not a config knob:
+
+- **Host mode** (`./scripts/install-launchd.sh`) — the service runs on the
+  Mac under launchd (restart on crash, start at login). Slack turns execute
+  on the *actual system*: any path, macOS tools, host processes. The approval
+  gate is the only barrier — this is remote control, treat it that way.
+- **Docker mode** (`docker compose up`) — turns execute inside the container:
+  Linux tools, mounted paths only. A deliberate sandbox for phone-approved
+  commands, at the cost of not really driving the machine (a thread whose
+  session lives outside the mounts sees an almost-empty directory).
+
+The middle option — Slack plumbing in Docker, execution on the host — was
+considered and rejected: it requires a privileged host daemon taking commands
+from the container, at which point the dangerous part runs on the host anyway
+and the container only adds an RPC layer.
+
+
 - [x] **Dockerized** — `Dockerfile`, `.dockerignore`, `docker-compose.yml`.
       Two non-obvious constraints are handled: dependencies install *inside*
       the image (the SDK's native binary is per-platform, so a host
