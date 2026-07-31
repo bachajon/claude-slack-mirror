@@ -24,14 +24,19 @@ services:
       AGENTLINE_CWD: ${AGENTLINE_PROJECT:?set AGENTLINE_PROJECT to your project's absolute path}
     working_dir: ${AGENTLINE_PROJECT}
     volumes:
-      # Session store + settings. This is what links the container's sessions
-      # to the ones the local CLI reads, and what carries third-party inference
-      # config (Bedrock/Vertex) in settings.json.
+      # Session store + settings. This links the container's sessions to the
+      # ones the local CLI reads, and carries third-party inference config
+      # (Bedrock/Vertex/Mantle) from settings.json.
       #
-      # Note this exposes every project's transcripts, not just this one.
-      # Narrow it to ${HOME}/.claude/projects if you don't need settings
-      # inheritance and would rather not share the rest.
-      - ${HOME}/.claude:/home/agent/.claude
+      # Mounted as two narrower paths rather than all of ~/.claude, which also
+      # holds shell snapshots, plugin state, and history. `projects` must be
+      # writable (that's the transcript store); `settings.json` is read-only
+      # because the agent has no reason to rewrite your Claude Code config.
+      #
+      # Adopting a session from another project (see `attach`) still works:
+      # every project's transcripts live under this one directory.
+      - ${HOME}/.claude/projects:/home/agent/.claude/projects
+      - ${HOME}/.claude/settings.json:/home/agent/.claude/settings.json:ro
       # The project itself, at the identical absolute path (see above).
       - ${AGENTLINE_PROJECT}:${AGENTLINE_PROJECT}
       # Thread -> session mapping, so restarts don't orphan Slack threads.

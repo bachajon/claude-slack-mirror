@@ -184,8 +184,10 @@ from your phone. The SDK exposes everything needed —
       session store through the mount at the matching encoded project key, and
       connects to Slack. Still to confirm: a session *created* in-container
       opening via `claude --resume` on the host.
-- [ ] **Narrower `~/.claude` mount.** Mounting the whole directory exposes every
-      project's transcripts; scope it once settings-inheritance needs are clear.
+- [x] **Narrower `~/.claude` mount** — mounts `projects/` (writable, the
+      transcript store) and `settings.json` (read-only, for backend
+      inheritance) instead of the whole directory, which also holds shell
+      snapshots, plugin state, and history.
 - [ ] **Non-root container user** with host uid mapping for clean file ownership.
 
 ### M6 — Reach
@@ -213,9 +215,15 @@ from your phone. The SDK exposes everything needed —
       executed — silently running instructions queued at an unknown earlier
       time, with shell access, after the repo may have changed, is not a safe
       default. Verified by rewinding a thread marker and restarting.
-- [ ] **In-flight approvals across a restart** — currently denied on shutdown
-      (fails closed); could be re-offered instead.
+- [x] **In-flight approvals across a restart** — denied on shutdown so the
+      agent is never left blocked, and the thread is told the turn was
+      interrupted and whether it was waiting on you. Re-offering them isn't
+      possible: the pending tool call lives in the agent process that shutdown
+      terminates, so there is nothing left to approve.
 - [ ] `app_context_changed` handling for context-aware replies.
+- [ ] **Multi-project threads** — one agent process currently serves one
+      default project; `attach` already runs turns in a session's own
+      directory, so per-thread project selection is the natural next step.
 
 ### Done
 
