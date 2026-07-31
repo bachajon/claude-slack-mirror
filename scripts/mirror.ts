@@ -68,6 +68,9 @@ async function main(): Promise<void> {
   const mirror = new SessionMirror({
     sessionId,
     cwd,
+    // If the thread is also bound to this session, the service streams its
+    // own turns live; relaying them again here would duplicate every reply.
+    skipOwnTurns: true,
     onEntry: async (entry) => {
       const rendered = formatEntry(entry);
       if (!rendered) return;
