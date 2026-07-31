@@ -7,13 +7,29 @@ import { Timeline } from "./timeline.js";
 import { decodeApprovalValue, APPROVAL_VALUE_PREFIX } from "./encoding.js";
 import { APPROVAL_ACTION_ID, resolvedApprovalBlocks } from "./blocks.js";
 
-const { App } = bolt;
+const { App, LogLevel } = bolt;
+
+const DEBUG = process.env.AGENTLINE_DEBUG === "1";
 
 export function createApp(config: Config): InstanceType<typeof App> {
   const app = new App({
     token: config.slackBotToken,
     appToken: config.slackAppToken,
     socketMode: true,
+    logLevel: DEBUG ? LogLevel.DEBUG : LogLevel.INFO,
+  });
+
+  // Log every inbound event before routing, so "nothing happened" can be
+  // distinguished from "Slack delivered nothing".
+  app.use(async ({ body, next }) => {
+    const b = body as { type?: string; event?: { type?: string; channel_type?: string } };
+    // eslint-disable-next-line no-console
+    console.log(
+      `[in] type=${b.type ?? "?"} event=${b.event?.type ?? "-"} channel_type=${
+        b.event?.channel_type ?? "-"
+      }`,
+    );
+    await next();
   });
 
   const approvals = new ApprovalRegistry(config.approvalTimeoutMs);
@@ -37,8 +53,14 @@ export function createApp(config: Config): InstanceType<typeof App> {
   // A user message in the app's Messages tab (DM) is one agent turn.
   app.event("message", async ({ event, client }) => {
     // Only handle plain user DMs; ignore edits, bot echoes, joins, etc.
-    if (event.channel_type !== "im") return;
-    if ((event as { subtype?: string }).subtype) return;
+    if (event.channel_type !== "im") {
+      console.log(`[skip] channel_type=${event.channel_type} (want "im")`);
+      return;
+    }
+    if ((event as { subtype?: string }).subtype) {
+      console.log(`[skip] subtype=${(event as { subtype?: string }).subtype}`);
+      return;
+    }
     const e = event as {
       channel: string;
       user?: string;
@@ -47,7 +69,11 @@ export function createApp(config: Config): InstanceType<typeof App> {
       thread_ts?: string;
       bot_id?: string;
     };
-    if (e.bot_id || !e.text) return;
+    if (e.bot_id || !e.text) {
+      console.log(`[skip] bot_id=${e.bot_id ?? "-"} hasText=${Boolean(e.text)}`);
+      return;
+    }
+    console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
 
     // Slack agent DMs thread off the first message; fall back to its ts.
     const threadTs = e.thread_ts ?? e.ts;

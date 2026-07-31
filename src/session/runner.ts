@@ -17,6 +17,45 @@ export interface RunResult {
 }
 
 /**
+ * Session-scoped variables that must not leak into the agent we spawn.
+ *
+ * If agentline is launched from inside another Claude Code session (a terminal
+ * running `claude`, an SDK host, a hook), that parent injects auth and routing
+ * pointing at its own short-lived, session-scoped endpoint. Inheriting them
+ * makes the child agent fail with `ConnectionRefused` against a proxy it can't
+ * reach. Strip them and let the agent resolve credentials the normal way.
+ *
+ * `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` are deliberately NOT
+ * stripped — those are the operator's own credentials, set in .env.
+ */
+const INHERITED_SESSION_VARS = [
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_CODE_HOST_SESSION_ID",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_EXECPATH",
+  "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH",
+  "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
+  "CLAUDE_CODE_OAUTH_SCOPES",
+  "CLAUDE_AGENT_SDK_VERSION",
+  "CLAUDE_PID",
+  "CLAUDE_EFFORT",
+];
+
+function agentEnv(): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue;
+    if (INHERITED_SESSION_VARS.includes(key)) continue;
+    env[key] = value;
+  }
+  return env;
+}
+
+/**
  * Run one user turn against a Claude agent session, streaming into `timeline`.
  *
  * Gating strategy: we use a `canUseTool` callback rather than relying on
@@ -73,6 +112,7 @@ export async function runTurn(
       // here, and what makes the resumed session the same one on disk.
       settingSources: ["user", "project", "local"],
       permissionMode: "default",
+      env: agentEnv(),
       ...(input.resumeSessionId ? { resume: input.resumeSessionId } : {}),
       canUseTool,
     },
