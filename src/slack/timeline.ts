@@ -273,18 +273,52 @@ export class Timeline {
     await this.start();
   }
 
+  /**
+   * Strip markup Slack may reject, so a message degrades instead of vanishing.
+   * Model output is not guaranteed to be valid Slack markdown — nested or
+   * unbalanced constructs can fail the call, and losing the answer entirely is
+   * a far worse outcome than losing its formatting.
+   */
+  static plainText(text: string): string {
+    return text
+      .replace(/```[a-zA-Z]*\n?/g, "")
+      .replace(/[*_~`]/g, "")
+      .replace(/^\s*#+\s*/gm, "")
+      .replace(/\[([^\]]*)\]\(([^)]*)\)/g, "$1 ($2)");
+  }
+
   async #chunks(chunks: AnyChunk[]): Promise<void> {
     const size = chunkSize(chunks);
     await this.#rollIfNeeded(size);
     const ts = this.#ts!;
     this.#streamedChars += size;
-    await this.#enqueue(() =>
-      this.#client.chat.appendStream({
-        channel: this.#channel,
-        ts,
-        chunks: chunks as never,
-      }),
-    );
+    try {
+      await this.#enqueue(() =>
+        this.#client.chat.appendStream({
+          channel: this.#channel,
+          ts,
+          chunks: chunks as never,
+        }),
+      );
+    } catch (error) {
+      // Retry once without markup before giving up on the content.
+      const slackError = (error as { data?: { error?: string } })?.data?.error ?? "";
+      const isMarkupProblem = /invalid_blocks|invalid_arguments|markdown/i.test(slackError);
+      const textChunks = chunks.filter((c) => c.type === "markdown_text");
+      if (!isMarkupProblem || textChunks.length === 0) throw error;
+
+      console.log(`[timeline] ${slackError}; retrying as plain text`);
+      await this.#enqueue(() =>
+        this.#client.chat.appendStream({
+          channel: this.#channel,
+          ts,
+          chunks: textChunks.map((c) => ({
+            type: "markdown_text",
+            text: Timeline.plainText((c as { text: string }).text),
+          })) as never,
+        }),
+      );
+    }
   }
 
   async #ensureOpen(): Promise<void> {
