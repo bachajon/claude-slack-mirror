@@ -12,10 +12,24 @@ import { homedir } from "node:os";
  * a strictly weaker capability than driving one.
  */
 
+export interface MirrorToolUse {
+  id: string;
+  name: string;
+  input: unknown;
+}
+
+export interface MirrorToolResult {
+  toolUseId: string;
+  isError: boolean;
+}
+
 export interface MirrorEntry {
   role: "user" | "assistant";
   text: string;
-  tools: string[];
+  /** Tool calls started in this entry, with ids so cards can be advanced. */
+  toolUses: MirrorToolUse[];
+  /** Results arriving in this entry, used to complete the matching cards. */
+  toolResults: MirrorToolResult[];
   /** Which surface wrote it — `sdk-ts` is us, anything else is external. */
   entrypoint?: string;
 }
@@ -47,21 +61,34 @@ function parseEntry(raw: unknown): MirrorEntry | null {
   if (role !== "user" && role !== "assistant") return null;
 
   const parts: string[] = [];
-  const tools: string[] = [];
+  const toolUses: MirrorToolUse[] = [];
+  const toolResults: MirrorToolResult[] = [];
   const content = d.message?.content;
   if (typeof content === "string") parts.push(content);
   else if (Array.isArray(content)) {
-    for (const b of content as { type?: string; text?: string; name?: string }[]) {
+    for (const b of content as {
+      type?: string;
+      text?: string;
+      name?: string;
+      id?: string;
+      input?: unknown;
+      tool_use_id?: string;
+      is_error?: boolean;
+    }[]) {
       if (b.type === "text" && b.text) parts.push(b.text);
-      else if (b.type === "tool_use" && b.name) tools.push(b.name);
-      // tool_result blocks are skipped: large, machine-facing, and rarely
-      // what a human following along needs to see.
+      else if (b.type === "tool_use" && b.name && b.id) {
+        toolUses.push({ id: b.id, name: b.name, input: b.input });
+      } else if (b.type === "tool_result" && b.tool_use_id) {
+        // The result's own content is skipped — large and machine-facing —
+        // but its arrival is what advances the card to complete.
+        toolResults.push({ toolUseId: b.tool_use_id, isError: Boolean(b.is_error) });
+      }
     }
   }
 
   const text = parts.join("\n").trim();
-  if (!text && tools.length === 0) return null;
-  return { role, text, tools, entrypoint: d.entrypoint };
+  if (!text && toolUses.length === 0 && toolResults.length === 0) return null;
+  return { role, text, toolUses, toolResults, entrypoint: d.entrypoint };
 }
 
 export class SessionMirror {
@@ -134,9 +161,13 @@ export class SessionMirror {
   }
 }
 
-/** Format an entry for Slack. */
+/**
+ * Plain-text rendering, for the standalone script which posts discrete
+ * messages rather than driving a stream.
+ */
 export function formatEntry(entry: MirrorEntry): string | null {
   if (entry.role === "user") return entry.text ? `*You:* ${entry.text}` : null;
   if (entry.text) return entry.text;
-  return entry.tools.length ? `_${[...new Set(entry.tools)].join(", ")}_` : null;
+  const names = [...new Set(entry.toolUses.map((t) => t.name))];
+  return names.length ? `_${names.join(", ")}_` : null;
 }

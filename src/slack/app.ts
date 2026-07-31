@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import type { Config } from "../config.js";
 import { ApprovalRegistry } from "../approval/registry.js";
 import { SessionStore } from "../session/store.js";
-import { SessionMirror, formatEntry } from "../session/mirror.js";
+import { SessionMirror } from "../session/mirror.js";
 import { chunkText } from "./limits.js";
 import { runTurn } from "../session/runner.js";
 import { Timeline } from "./timeline.js";
@@ -18,6 +18,8 @@ const DEBUG = process.env.AGENTLINE_DEBUG === "1";
 
 /** Guards against a turn that generates a directory full of images. */
 const MAX_UPLOADS = 5;
+/** Quiet time before a mirrored stream is closed (no end-of-turn marker). */
+const MIRROR_IDLE_MS = 30_000;
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 
 export interface AgentlineApp {
@@ -33,6 +35,17 @@ export interface AgentlineApp {
    * thread shows a turn that never finishes.
    */
   shutdown: () => Promise<void>;
+}
+
+/** One readable line describing a tool call, as the runner does for its own. */
+function cardDetail(input: unknown): string | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const r = input as Record<string, unknown>;
+  for (const key of ["command", "file_path", "path", "pattern", "query", "url", "description"]) {
+    const value = r[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
 }
 
 export function createApp(config: Config): AgentlineApp {
@@ -77,6 +90,31 @@ export function createApp(config: Config): AgentlineApp {
   ): void {
     const key = SessionStore.key(channel, threadTs);
     mirrors.get(key)?.stop();
+
+    // Mirrored turns drive a Timeline, exactly like turns we run ourselves.
+    // Posting discrete messages instead would flatten every tool call to a
+    // line of italic text, so the same work rendered differently depending on
+    // which surface started it.
+    let timeline: Timeline | undefined;
+    const cards = new Map<string, { title: string; details?: string }>();
+    let idle: NodeJS.Timeout | undefined;
+
+    const closeTimeline = async (): Promise<void> => {
+      if (idle) clearTimeout(idle);
+      const open = timeline;
+      timeline = undefined;
+      cards.clear();
+      await open?.stop().catch(() => {});
+    };
+
+    // A stream can't stay open indefinitely, and a turn's end isn't marked in
+    // the transcript, so quiet time is what closes it.
+    const touch = (): void => {
+      if (idle) clearTimeout(idle);
+      idle = setTimeout(() => void closeTimeline(), MIRROR_IDLE_MS);
+      idle.unref?.();
+    };
+
     const mirror = new SessionMirror({
       sessionId,
       cwd: sessionCwd,
@@ -84,16 +122,40 @@ export function createApp(config: Config): AgentlineApp {
       // them again from the transcript would duplicate every reply.
       skipOwnTurns: true,
       onEntry: async (entry) => {
-        const rendered = formatEntry(entry);
-        if (!rendered) return;
-        for (const piece of chunkText(rendered)) {
-          // markdown_text, not text: the legacy `text` field is Slack mrkdwn,
-          // where **bold** and ## headings render as literal characters. Turns
-          // driven from Slack already stream as markdown chunks, so using it
-          // here makes both directions render identically.
-          await app.client.chat
-            .postMessage({ channel, thread_ts: threadTs, markdown_text: piece })
-            .catch(() => {});
+        try {
+          // A user prompt starts a new exchange: close the previous stream so
+          // the prompt isn't appended to the middle of the last answer.
+          if (entry.role === "user" && entry.text) {
+            await closeTimeline();
+            await app.client.chat
+              .postMessage({ channel, thread_ts: threadTs, markdown_text: `*You:* ${entry.text}` })
+              .catch(() => {});
+            return;
+          }
+
+          if (!timeline) timeline = new Timeline(app.client, channel, threadTs);
+          touch();
+
+          if (entry.text) {
+            await timeline.text(entry.text);
+          }
+          for (const tool of entry.toolUses) {
+            const card = { title: tool.name, details: cardDetail(tool.input) };
+            cards.set(tool.id, card);
+            await timeline.task({ id: tool.id, ...card, status: "in_progress" });
+          }
+          for (const result of entry.toolResults) {
+            const card = cards.get(result.toolUseId);
+            if (!card) continue;
+            await timeline.task({
+              id: result.toolUseId,
+              ...card,
+              status: result.isError ? "error" : "complete",
+            });
+          }
+        } catch (error) {
+          console.log(`[mirror] render failed: ${(error as Error).message}`);
+          await closeTimeline();
         }
       },
     });
