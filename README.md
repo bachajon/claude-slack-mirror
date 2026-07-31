@@ -109,10 +109,19 @@ command set doesn't port directly — the capabilities do, via SDK options).
 
 ### M3 — Usability (needed by anyone who didn't build it)
 
-Commands are bare words, not Slack slash commands: a leading `/` is intercepted
-by Slack itself (`/help` opens Slack's help and never reaches the app), and
-real ones would need a manifest change plus reinstall. Every pattern is
-anchored so prose is never swallowed — "help me debug this" is a prompt.
+Two surfaces, because neither covers everything:
+
+**In-thread messages** — bare words, no leading `/`. A leading slash is
+intercepted by Slack itself (`/help` opens Slack's own help and never reaches
+the app). Patterns are anchored so prose is never swallowed: "help me debug
+this" is a prompt, `help` is a command.
+
+**`/agentline <subcommand>`** — a namespaced slash command, so it doesn't
+collide with Slack's built-ins. Limited by design: a slash command payload
+carries `channel_id` but **no `thread_ts`**, so it cannot address a specific
+thread. `sessions` and `stop` work from it; `attach`/`model`/`mode` are
+thread-scoped and stay message-only, with the slash command saying so instead
+of silently applying them to the wrong place.
 
 - [x] `help` — lists the commands.
 - [x] `sessions` — recent sessions for the project, with titles and ages,
@@ -120,6 +129,8 @@ anchored so prose is never swallowed — "help me debug this" is a prompt.
 - [x] `model <name>` — per-thread model override.
 - [x] `mode <default|plan|acceptEdits>` — per-thread permission mode, warning
       that `acceptEdits` stops prompting for file edits.
+- [x] `/agentline` slash command for `help`, `sessions`, `stop` (see the
+      thread-context limitation above).
 - [ ] `compact` — long threads will otherwise exhaust context with no recourse.
 - [ ] **Notification hygiene** — distinguish "needs you" from progress noise.
 

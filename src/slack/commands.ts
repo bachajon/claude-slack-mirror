@@ -14,7 +14,7 @@ import { listSessions, getSessionInfo, forkSession } from "@anthropic-ai/claude-
 
 export interface ThreadOverrides {
   model?: string;
-  permissionMode?: "default" | "plan" | "acceptEdits";
+  permissionMode?: "default" | "plan" | "acceptEdits" | "auto" | "dontAsk";
 }
 
 export interface CommandContext {
@@ -38,12 +38,20 @@ const HELP = `*agentline commands*
 \`attach <session-id>\` — branch an existing session into this thread
 \`attach <session-id> --here\` — write to it directly instead of branching
 \`model <opus|sonnet|haiku|…>\` — set the model for this thread
-\`mode <default|plan|acceptEdits>\` — set the permission mode
+\`mode <default|plan|acceptEdits|auto|dontAsk>\` — set the permission mode
 \`stop\` — interrupt the running turn
 
 Anything else is sent to the agent as a prompt.`;
 
-const MODES = new Set(["default", "plan", "acceptEdits"]);
+/**
+ * Permission modes offered here.
+ *
+ * `bypassPermissions` is deliberately absent: it approves every tool call, so
+ * nothing would ever reach Slack and the approval gate — the reason this
+ * project exists — would be silently gone. Anyone who genuinely wants that can
+ * set it in their own settings, where the choice is explicit.
+ */
+const MODES = new Set(["default", "plan", "acceptEdits", "auto", "dontAsk"]);
 
 function formatAge(ms: number): string {
   const minutes = Math.round((Date.now() - ms) / 60_000);
@@ -161,13 +169,21 @@ export async function handleCommand(
       return { text: `Unknown mode \`${value}\`. One of: ${[...MODES].join(", ")}.` };
     }
     ctx.overrides.permissionMode = value as ThreadOverrides["permissionMode"];
-    const note =
-      value === "acceptEdits"
-        ? "\n:warning: File edits are auto-approved in this mode — they no longer prompt in Slack."
-        : value === "plan"
-          ? "\nThe agent will plan without editing files."
-          : "";
-    return { text: `Permission mode for this thread set to \`${value}\`.${note}` };
+    const notes: Record<string, string> = {
+      acceptEdits:
+        "\n:warning: File edits are auto-approved — they no longer prompt in Slack.",
+      plan: "\nThe agent will explore and plan without editing files.",
+      auto:
+        "\n:robot_face: A model classifier now approves or denies most calls, so far fewer" +
+        " cards reach Slack. Useful against approval fatigue, but the human gate is" +
+        " weaker — the classifier, not you, is deciding.",
+      dontAsk:
+        "\n:lock: Anything not pre-approved is denied outright rather than prompting." +
+        " Nothing will ask you; the agent just can't use those tools.",
+    };
+    return {
+      text: `Permission mode for this thread set to \`${value}\`.${notes[value] ?? ""}`,
+    };
   }
   if (/^mode$/i.test(input)) {
     return {

@@ -25,7 +25,7 @@ export interface RunnerDeps {
   /** Per-thread model override (see the `model` command). */
   model?: string;
   /** Per-thread permission mode (see the `mode` command). */
-  permissionMode?: "default" | "plan" | "acceptEdits";
+  permissionMode?: "default" | "plan" | "acceptEdits" | "auto" | "dontAsk";
   /** Post an approval card and return once it's visible. */
   postApproval: (blocks: ReturnType<typeof approvalBlocks>) => Promise<void>;
 }
