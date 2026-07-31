@@ -11,7 +11,18 @@ const { App, LogLevel } = bolt;
 
 const DEBUG = process.env.AGENTLINE_DEBUG === "1";
 
-export function createApp(config: Config): InstanceType<typeof App> {
+export interface AgentlineApp {
+  app: InstanceType<typeof App>;
+  /**
+   * Stop cleanly: refuse new turns, abort in-flight ones, deny anything
+   * waiting on a human, and close the Slack connection. Without this a
+   * restart leaves approvals pending forever and streams half-open, so the
+   * thread shows a turn that never finishes.
+   */
+  shutdown: () => Promise<void>;
+}
+
+export function createApp(config: Config): AgentlineApp {
   const app = new App({
     token: config.slackBotToken,
     appToken: config.slackAppToken,
@@ -37,6 +48,7 @@ export function createApp(config: Config): InstanceType<typeof App> {
 
   /** In-flight turns, so a later message can abort one. */
   const activeTurns = new Map<string, { close: () => void }>();
+  let shuttingDown = false;
 
   /** Words that mean "stop", checked before the turn lock is taken. */
   const STOP_PATTERN = /^\s*(stop|interrupt|cancel|abort|halt)\s*!*\s*$/i;
@@ -77,6 +89,11 @@ export function createApp(config: Config): InstanceType<typeof App> {
     };
     if (e.bot_id || !e.text) {
       console.log(`[skip] bot_id=${e.bot_id ?? "-"} hasText=${Boolean(e.text)}`);
+      return;
+    }
+
+    if (shuttingDown) {
+      console.log("[skip] shutting down; refusing new turn");
       return;
     }
 
@@ -249,5 +266,25 @@ export function createApp(config: Config): InstanceType<typeof App> {
   // Suppress unused-import lint for the prefix re-export (used by tooling/tests).
   void APPROVAL_VALUE_PREFIX;
 
-  return app;
+  async function shutdown(): Promise<void> {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[shutdown] aborting ${activeTurns.size} in-flight turn(s)`);
+
+    for (const [key, handle] of activeTurns) {
+      try {
+        handle.close();
+      } catch {
+        // A turn that already ended is fine; keep tearing the rest down.
+      }
+      // Release anything blocked on a human decision, failing closed.
+      approvals.denyAll(key);
+    }
+    activeTurns.clear();
+
+    await app.stop().catch(() => {});
+    console.log("[shutdown] complete");
+  }
+
+  return { app, shutdown };
 }
