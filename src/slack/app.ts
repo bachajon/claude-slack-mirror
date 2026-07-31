@@ -4,6 +4,8 @@ import { basename } from "node:path";
 import type { Config } from "../config.js";
 import { ApprovalRegistry } from "../approval/registry.js";
 import { SessionStore } from "../session/store.js";
+import { SessionMirror, formatEntry } from "../session/mirror.js";
+import { chunkText } from "./limits.js";
 import { runTurn } from "../session/runner.js";
 import { Timeline } from "./timeline.js";
 import { decodeApprovalValue, APPROVAL_VALUE_PREFIX } from "./encoding.js";
@@ -60,6 +62,9 @@ export function createApp(config: Config): AgentlineApp {
   let shuttingDown = false;
   /** Only nag about the upload scope once per process. */
   let warnedMissingUploadScope = false;
+
+  /** Live transcript tails, keyed by thread. */
+  const mirrors = new Map<string, SessionMirror>();
 
   /** Threads currently blocked on a human decision. */
   const pendingApprovalThreads = new Set<string>();
@@ -169,8 +174,41 @@ export function createApp(config: Config): AgentlineApp {
       cwd: config.cwd,
       overrides: threadOverrides,
       currentSessionId: async () => (await sessions.get(e.channel, threadTs))?.sessionId,
-      attach: (sessionId, sessionCwd) =>
-        sessions.set(e.channel, threadTs, sessionId, sessionCwd),
+      startMirror: async (sessionId: string, sessionCwd: string) => {
+        // Binding makes Slack messages resume the session; the tail makes
+        // turns driven from the CLI or desktop app show up here. Together the
+        // thread is a two-way window on one conversation.
+        await sessions.set(e.channel, threadTs, sessionId, sessionCwd);
+        mirrors.get(lockKey)?.stop();
+        const mirror = new SessionMirror({
+          sessionId,
+          cwd: sessionCwd,
+          // Turns we drive are already streamed live into the thread by the
+          // timeline; relaying them again from the transcript would duplicate
+          // everything the agent says.
+          skipOwnTurns: true,
+          onEntry: async (entry) => {
+            const rendered = formatEntry(entry);
+            if (!rendered) return;
+            for (const piece of chunkText(rendered)) {
+              await client.chat
+                .postMessage({ channel: e.channel, thread_ts: threadTs, text: piece })
+                .catch(() => {});
+            }
+          },
+        });
+        mirror.start();
+        mirrors.set(lockKey, mirror);
+        console.log(`[mirror] started for ${sessionId} in ${lockKey}`);
+      },
+      stopMirror: () => {
+        const existing = mirrors.get(lockKey);
+        if (!existing) return false;
+        existing.stop();
+        mirrors.delete(lockKey);
+        console.log(`[mirror] stopped for ${lockKey}`);
+        return true;
+      },
     }).catch(
       (error): CommandResult => ({ text: `Command failed: ${(error as Error).message}` }),
     );
@@ -380,13 +418,14 @@ export function createApp(config: Config): AgentlineApp {
         cwd: config.cwd,
         overrides: {},
         currentSessionId: async () => undefined,
-        attach: async () => {},
+        startMirror: async () => {},
+        stopMirror: () => false,
       }).catch((error) => ({ text: `Failed: ${(error as Error).message}` }));
       await respond({ response_type: "ephemeral", text: result?.text ?? "No sessions." });
       return;
     }
 
-    if (["attach", "model", "mode"].includes(verb)) {
+    if (["mirror", "unmirror", "model", "mode"].includes(verb)) {
       await respond({
         response_type: "ephemeral",
         text:
@@ -556,6 +595,9 @@ export function createApp(config: Config): AgentlineApp {
         .catch(() => {});
     }
     activeTurns.clear();
+
+    for (const mirror of mirrors.values()) mirror.stop();
+    mirrors.clear();
 
     await app.stop().catch(() => {});
     console.log("[shutdown] complete");

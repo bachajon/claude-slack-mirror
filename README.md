@@ -148,21 +148,18 @@ from your phone. The SDK exposes everything needed —
 `listSessions({dir})`, `getSessionInfo(id)`, `getSessionMessages(id, {limit, offset})`,
 `forkSession(id, {upToMessageId, title})`.
 
-- [x] **Attach** an existing session to a Slack thread — `attach <id>`.
-      Searches *all* projects, not just the agent's own: the session you want
-      is often from elsewhere (a desktop-app conversation, another repo). The
-      session's own `cwd` is recorded with the binding and used for that
-      thread's turns, because sessions are keyed by encoded working directory
-      — resuming from the wrong one silently starts a fresh conversation
-      instead of failing.
+- [x] **`mirror <session-id>`** makes a thread a two-way window on a session:
+      turns driven from the CLI or desktop app appear in Slack, and messages
+      sent in Slack resume that same session. Searches all projects, since the
+      session you want is usually from elsewhere, and records its `cwd` so
+      turns run where the session lives. `unmirror` stops it.
+      Replaces the earlier `attach`, which only did the Slack→session
+      direction and so looked like it had done nothing.
 - [x] **`sessions` picker** — lists recent sessions for the agent's cwd with
       title and age, so you can pick one without knowing UUIDs.
-- [x] **Fork-on-attach (default).** `attach <id>` now branches: the thread
-      continues on a copy and the original is untouched. This is the default
-      because the session you want to adopt is usually the one you were *just*
-      using, and the transcript has no locking — two surfaces appending to one
-      file interleave and corrupt both views. `attach <id> --here` writes in
-      place, with a warning.
+- [x] Own-turn deduplication — turns this service drives are already streamed
+      live by the timeline, so the tail skips entries it wrote (`sdk-ts`)
+      rather than posting everything twice.
 - [x] **Backfill history into the thread** — `attach` follows up with a
       summary of where the session left off. Deliberately a window, never a
       dump: sessions routinely reach megabytes (the one this was built in hit

@@ -1,4 +1,4 @@
-import { listSessions, getSessionInfo, forkSession } from "@anthropic-ai/claude-agent-sdk";
+import { listSessions, getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import { backfillSummary } from "../session/backfill.js";
 
 /**
@@ -20,9 +20,11 @@ export interface ThreadOverrides {
 
 export interface CommandContext {
   cwd: string;
-  /** Bind this thread to an existing session, in the directory it lives in. */
-  attach: (sessionId: string, cwd: string) => Promise<void>;
-  /** Currently bound session, if any. */
+  /** Start mirroring a session into this thread. */
+  startMirror: (sessionId: string, cwd: string) => Promise<void>;
+  /** Stop mirroring; returns false if nothing was running. */
+  stopMirror: () => boolean;
+  /** Session currently mirrored into this thread, if any. */
   currentSessionId: () => Promise<string | undefined>;
   overrides: ThreadOverrides;
 }
@@ -44,8 +46,8 @@ const HELP = `*agentline commands*
 
 \`help\` — this message
 \`sessions\` — list recent Claude sessions in this project
-\`attach <session-id>\` — branch an existing session into this thread
-\`attach <session-id> --here\` — write to it directly instead of branching
+\`mirror <session-id>\` — stream an existing session into this thread
+\`unmirror\` — stop streaming it
 \`model <opus|sonnet|haiku|…>\` — set the model for this thread
 \`mode <default|plan|acceptEdits|auto|dontAsk>\` — set the permission mode
 \`stop\` — interrupt the running turn
@@ -97,13 +99,11 @@ export async function handleCommand(
     };
   }
 
-  const attach = /^attach\s+([0-9a-f-]{36})\s*(--here)?$/i.exec(input);
-  if (attach) {
-    const sessionId = attach[1]!;
-    const inPlace = Boolean(attach[2]);
-    // Search every project, not just this one: the session you want to adopt
-    // often belongs to a different directory (a desktop-app conversation, a
-    // different repo). Omitting `dir` makes the SDK search all of them.
+  const mirror = /^mirror\s+([0-9a-f-]{36})$/i.exec(input);
+  if (mirror) {
+    const sessionId = mirror[1]!;
+    // Search every project: the session you want to watch is usually from
+    // somewhere else — a desktop-app conversation, another repo.
     const info = await getSessionInfo(sessionId);
     if (!info) {
       return {
@@ -113,66 +113,31 @@ export async function handleCommand(
       };
     }
 
-    // Sessions are keyed by encoded cwd, so the thread has to run turns in the
-    // directory the session belongs to — otherwise `resume` looks in the wrong
-    // place and silently starts a fresh conversation.
     const sessionCwd = info.cwd ?? ctx.cwd;
+    await ctx.startMirror(sessionId, sessionCwd);
     const title = info.customTitle ?? info.summary ?? "untitled";
-    const elsewhere =
-      sessionCwd !== ctx.cwd
-        ? `\n:file_folder: Runs in \`${sessionCwd}\`, where that session lives.`
-        : "";
+    const history = await backfillSummary({ sessionId, cwd: sessionCwd }).catch(() => null);
 
-    if (inPlace) {
-      await ctx.attach(sessionId, sessionCwd);
-      const inPlaceHistory = await backfillSummary({
-        sessionId,
-        cwd: sessionCwd,
-      }).catch(() => null);
-      return {
-        followUp: inPlaceHistory ?? undefined,
-        text:
-          `Attached *in place* to \`${sessionId}\`\n_${title}_${elsewhere}\n\n` +
-          ":warning: This thread now writes to that transcript directly. If any " +
-          "other surface (a terminal, the desktop app) is using it at the same " +
-          "time, both are appending to one file with no locking and the history " +
-          "will interleave. Prefer plain `attach` unless you know it's idle.",
-      };
-    }
-
-    // Branch by default. Attaching in place to a session that another surface
-    // is actively writing corrupts both views — there is no locking on the
-    // transcript — and that is the common case, since the session you want to
-    // adopt is usually the one you were just using.
-    const fork = await forkSession(sessionId, {
-      dir: sessionCwd,
-      title: `${title} (slack)`,
-    });
-    await ctx.attach(fork.sessionId, sessionCwd);
-    // Show where the session left off, so the thread has context without
-    // anyone having to remember what the conversation was about.
-    const history = await backfillSummary({
-      sessionId,
-      cwd: sessionCwd,
-    }).catch(() => null);
     return {
       followUp: history ?? undefined,
       text:
-        `Branched \`${sessionId}\`\n_${title}_${elsewhere}\n\n` +
-        `This thread continues as \`${fork.sessionId}\` with the full history ` +
-        "copied. The original is untouched, so whatever else is using it keeps " +
-        "working.\n\n" +
-        `_Resume the branch locally:_ \`cd ${sessionCwd} && claude --resume ${fork.sessionId}\`\n` +
-        "_Use_ `attach <id> --here` _to write to the original instead._",
+        `:eyes: Mirroring \`${sessionId}\`\n_${title}_\n` +
+        `:file_folder: \`${sessionCwd}\`\n\n` +
+        "New turns in that session will appear here as they happen. This is " +
+        "read-only — mirroring can't run anything, and doesn't touch the " +
+        "transcript.",
     };
   }
-  if (/^attach\b/i.test(input)) {
-    return { text: "Usage: `attach <session-id>` — run `sessions` to see ids." };
+  if (/^mirror\b/i.test(input)) {
+    return { text: "Usage: `mirror <session-id>` — run `sessions` to see ids." };
   }
 
-  if (/^compact$/i.test(input)) {
-    // Claude Code's own slash command; it must run as a turn.
-    return { prompt: "/compact" };
+  if (/^unmirror$/i.test(input)) {
+    return {
+      text: ctx.stopMirror()
+        ? "Stopped mirroring."
+        : "Nothing is being mirrored in this thread.",
+    };
   }
 
   const model = /^model\s+(\S+)$/i.exec(input);
