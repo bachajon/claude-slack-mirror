@@ -17,7 +17,7 @@
     "slash_commands": [
       {
         "command": "/agentline",
-        "description": "Control the agent: help, sessions, attach, model, mode, stop",
+        "description": "Control the agent: help, sessions, mirror, model, mode, stop",
         "usage_hint": "help",
         "should_escape": false
       }

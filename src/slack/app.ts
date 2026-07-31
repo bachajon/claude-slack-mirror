@@ -276,7 +276,7 @@ export function createApp(config: Config): AgentlineApp {
       return;
     }
 
-    // Text commands (help/sessions/attach/model/mode) are answered directly
+    // Text commands (help/sessions/mirror/model/mode/project) are answered directly
     // and never reach the agent.
     const threadOverrides = overrides.get(lockKey) ?? {};
     overrides.set(lockKey, threadOverrides);
@@ -339,7 +339,7 @@ export function createApp(config: Config): AgentlineApp {
       const binding = await sessions.get(e.channel, threadTs);
       const resumeSessionId = binding?.sessionId;
       // An adopted session may live in another project; run turns where it lives.
-      const turnCwd = binding?.cwd || config.cwd;
+      const turnCwd = binding?.cwd || threadOverrides.cwd || config.cwd;
 
       const postApproval = async (blocks: Parameters<typeof timeline.blocks>[0]) => {
         pendingApprovalThreads.add(lockKey);
@@ -457,7 +457,7 @@ export function createApp(config: Config): AgentlineApp {
    *
    * Slash command payloads carry `channel_id` but no `thread_ts`, so a slash
    * command cannot address a particular thread. Commands that are inherently
-   * thread-scoped (attach, model, mode) therefore stay message-only, and this
+   * thread-scoped (mirror, model, mode, project) therefore stay message-only, and this
    * says so rather than silently applying them somewhere unexpected.
    * `stop` is accepted because "stop everything in this conversation" is
    * unambiguous enough to be useful in a hurry.
@@ -499,7 +499,7 @@ export function createApp(config: Config): AgentlineApp {
           "`/agentline stop` — stop anything running in this conversation\n\n" +
           "Thread-scoped commands must be sent as a *message inside the thread*, " +
           "because Slack doesn't tell a slash command which thread it was run in:\n" +
-          "`attach <session-id>` · `model <name>` · `mode <default|plan|acceptEdits>` · `stop`\n\n" +
+          "`mirror <session-id>` · `model <name>` · `mode <default|plan|acceptEdits>` · `project <path>` · `stop`\n\n" +
           "Anything else you type in a thread is sent to the agent as a prompt.",
       });
       return;
@@ -517,7 +517,7 @@ export function createApp(config: Config): AgentlineApp {
       return;
     }
 
-    if (["mirror", "unmirror", "model", "mode"].includes(verb)) {
+    if (["mirror", "unmirror", "model", "mode", "project"].includes(verb)) {
       await respond({
         response_type: "ephemeral",
         text:

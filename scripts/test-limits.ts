@@ -111,5 +111,38 @@ console.log("\nsession store\n");
   check("markSeen is monotonic", (await store.get("C1", "T1"))?.lastSeenTs === "1785000000.000000");
 }
 
+// --- commands ---------------------------------------------------------------
+// compact was silently deleted once by a careless splice edit; these pin the
+// command surface so a routing regression fails loudly.
+import { handleCommand } from "../src/slack/commands.js";
+
+console.log("\ncommands\n");
+{
+  const mk = (sid?: string) => ({
+    cwd: process.cwd(),
+    overrides: {} as Record<string, unknown>,
+    currentSessionId: async () => sid,
+    startMirror: async () => {},
+    stopMirror: () => false,
+  });
+  check("help is a command", Boolean((await handleCommand("help", mk()))?.text));
+  check("compact routes to a turn", (await handleCommand("compact", mk()))?.prompt === "/compact");
+  const pc = mk();
+  check(
+    "project sets cwd",
+    Boolean(await handleCommand(`project ${process.cwd()}`, pc)) &&
+      (pc.overrides as { cwd?: string }).cwd === process.cwd(),
+  );
+  check(
+    "project rejects a missing path",
+    Boolean((await handleCommand("project /nope/nothere", mk()))?.text?.includes("doesn't exist")),
+  );
+  check(
+    "project refused once a session exists",
+    Boolean((await handleCommand("project /tmp", mk("sess-1")))?.text?.includes("already has a session")),
+  );
+  check("prose passes through", (await handleCommand("tell me about this project", mk())) === null);
+}
+
 console.log(failures ? `\n${failures} failure(s)` : "\nAll tests passed.");
 process.exit(failures ? 1 : 0);
