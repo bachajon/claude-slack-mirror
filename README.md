@@ -62,6 +62,35 @@ service gets `Not logged in · Please run /login`.
   Bearer`, so it expects a real API key — a subscription OAuth token fails
   there with `Invalid API key`.
 
+### Using any Anthropic-compatible endpoint
+
+Because agentline inherits whatever the spawned `claude` is configured with,
+a gateway or provider that speaks the Anthropic Messages API needs only two
+lines in `.env`:
+
+```
+ANTHROPIC_BASE_URL=https://your-endpoint.example.com
+ANTHROPIC_AUTH_TOKEN=your-key
+```
+
+Keys in `.env` survive the env-scrubbing allowlist by design; ambient
+`ANTHROPIC_*` variables inherited from whatever launched the process are
+stripped. This covers LiteLLM and similar gateways, and providers exposing
+Anthropic-compatible endpoints directly (z.ai, Moonshot, DeepSeek, …).
+
+To verify the plumbing with no provider credentials at all, a stub is
+included — it answers every turn with `FAKE-PROVIDER-OK`:
+
+```bash
+npx tsx scripts/fake-provider.ts 8399
+ANTHROPIC_BASE_URL=http://localhost:8399 ANTHROPIC_AUTH_TOKEN=fake claude -p "hi"
+```
+
+Verified against both the bare CLI and agentline's own runner. Caveat: the
+stub proves routing, not quality — tool-calling fidelity on third-party
+models varies, and the approval gate depends on well-formed `tool_use`
+blocks.
+
 ### Using Amazon Bedrock
 
 agentline sets no backend config of its own. Point your local `claude` at Bedrock first (either `claude` → `/setup-bedrock`, which writes to `~/.claude/settings.json`, or export `CLAUDE_CODE_USE_BEDROCK=1` + `AWS_REGION`), confirm `claude` works, then run agentline in that same environment.
