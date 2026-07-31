@@ -37,4 +37,10 @@ services:
       # Thread -> session mapping, so restarts don't orphan Slack threads.
       - ${HOME}/.agentline:/home/agent/.agentline
     # Socket Mode is outbound-only: no ports to publish, nothing to expose.
-    restart: unless-stopped
+    #
+    # `always` rather than `unless-stopped`: this is a remote-control surface,
+    # so it should come back after a crash, a daemon restart, or a reboot
+    # without anyone being at the machine to start it. Missed messages are
+    # reconciled on startup (see catchUp), so a gap is reported rather than
+    # silently swallowed.
+    restart: always

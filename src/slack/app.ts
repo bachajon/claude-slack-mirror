@@ -53,6 +53,9 @@ export function createApp(config: Config): AgentlineApp {
   const activeTurns = new Map<string, { close: () => void }>();
   let shuttingDown = false;
 
+  /** Threads currently blocked on a human decision. */
+  const pendingApprovalThreads = new Set<string>();
+
   /** Per-thread model / permission-mode overrides set via commands. */
   const overrides = new Map<string, ThreadOverrides>();
 
@@ -184,6 +187,7 @@ export function createApp(config: Config): AgentlineApp {
       const turnCwd = binding?.cwd || config.cwd;
 
       const postApproval = async (blocks: Parameters<typeof timeline.blocks>[0]) => {
+        pendingApprovalThreads.add(lockKey);
         // Per Slack docs, interactive blocks belong on chat.stopStream, not
         // mid-append. Close the timeline with the approval card, then a fresh
         // timeline opens on the next append after the decision resolves.
@@ -244,6 +248,7 @@ export function createApp(config: Config): AgentlineApp {
         });
       } finally {
         activeTurns.delete(lockKey);
+        pendingApprovalThreads.delete(lockKey);
         await client.assistant.threads
           .setStatus({ channel_id: e.channel, thread_ts: threadTs, status: "" })
           .catch(() => {});
@@ -312,6 +317,11 @@ export function createApp(config: Config): AgentlineApp {
    * the state of the repo may have changed — is not a safe default; the user
    * can resend if they still want it.
    */
+  /** True when the thread had an approval outstanding, for a clearer notice. */
+  function approvalsPendingFor(key: string): boolean {
+    return pendingApprovalThreads.has(key);
+  }
+
   async function catchUp(): Promise<void> {
     const threads = await sessions.all().catch(() => []);
     if (threads.length === 0) return;
@@ -371,6 +381,23 @@ export function createApp(config: Config): AgentlineApp {
       }
       // Release anything blocked on a human decision, failing closed.
       approvals.denyAll(key);
+
+      // Say so in the thread. Otherwise the only trace is the agent's own
+      // "Tool permission request failed: AbortError: Stream closed", which
+      // reads like a bug rather than a restart.
+      const index = key.indexOf(":");
+      const channel = key.slice(0, index);
+      const threadTs = key.slice(index + 1);
+      await app.client.chat
+        .postMessage({
+          channel,
+          thread_ts: threadTs,
+          text:
+            ":recycle: Restarting — this turn was interrupted" +
+            (approvalsPendingFor(key) ? " while waiting for your approval" : "") +
+            ". Resend when I'm back.",
+        })
+        .catch(() => {});
     }
     activeTurns.clear();
 
