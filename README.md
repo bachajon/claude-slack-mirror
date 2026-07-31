@@ -140,9 +140,12 @@ from your phone. The SDK exposes everything needed —
       instead of failing.
 - [x] **`sessions` picker** — lists recent sessions for the agent's cwd with
       title and age, so you can pick one without knowing UUIDs.
-- [ ] **Fork-on-attach (default).** Driving a long session from Slack mutates
-      it. `forkSession()` branches first so the original stays pristine; make
-      this the default and require a flag to attach in place.
+- [x] **Fork-on-attach (default).** `attach <id>` now branches: the thread
+      continues on a copy and the original is untouched. This is the default
+      because the session you want to adopt is usually the one you were *just*
+      using, and the transcript has no locking — two surfaces appending to one
+      file interleave and corrupt both views. `attach <id> --here` writes in
+      place, with a warning.
 - [ ] **Backfill history into the thread** — replay prior turns as Slack
       messages for context. Needs M1 chunking first: a long session is far past
       Slack's limits, so this must summarize or window (last N turns) rather
