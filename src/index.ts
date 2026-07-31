@@ -16,7 +16,7 @@ if (existsSync(envPath)) {
 
 async function main(): Promise<void> {
   const config = loadConfig(operatorEnvKeys);
-  const { app, shutdown } = createApp(config);
+  const { app, shutdown, catchUp } = createApp(config);
 
   // Containers and supervisors stop with SIGTERM; Ctrl-C sends SIGINT. Both
   // need the same teardown, and a second signal should force the exit rather
@@ -34,6 +34,11 @@ async function main(): Promise<void> {
   }
 
   await app.start();
+
+  // Reconcile after connecting, so any reply we post actually goes out.
+  await catchUp().catch((error) => {
+    console.error("catch-up failed:", (error as Error).message);
+  });
   // eslint-disable-next-line no-console
   console.log(
     `agentline running (Socket Mode). Agent cwd: ${config.cwd}\n` +
