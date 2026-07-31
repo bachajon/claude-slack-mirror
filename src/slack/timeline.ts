@@ -38,19 +38,25 @@ export class Timeline {
       channel: this.#channel,
       thread_ts: this.#threadTs,
       task_display_mode: "timeline",
-      ...(initialText ? { markdown_text: initialText } : {}),
+      ...(initialText
+        ? { chunks: [{ type: "markdown_text", text: initialText }] as never }
+        : {}),
     });
     this.#ts = res.ts as string | undefined;
   }
 
+  /**
+   * Append assistant text.
+   *
+   * Must go through a `markdown_text` *chunk*, not the top-level
+   * `markdown_text` parameter: a stream opened with `task_display_mode` is
+   * chunk-based, and mixing the two forms makes Slack reject the call with
+   * `streaming_mode_mismatch`.
+   */
   async text(markdown: string): Promise<void> {
     if (!markdown) return;
     await this.#ensureOpen();
-    await this.#client.chat.appendStream({
-      channel: this.#channel,
-      ts: this.#ts!,
-      markdown_text: markdown,
-    });
+    await this.#chunks([{ type: "markdown_text", text: markdown }]);
   }
 
   /**
@@ -84,16 +90,26 @@ export class Timeline {
     await this.#chunks([{ type: "blocks", blocks } as AnyChunk]);
   }
 
-  /** Closes the stream, optionally with trailing text and/or blocks. */
+  /**
+   * Closes the stream, optionally with trailing text and/or blocks.
+   * Trailing text goes as a chunk (see `text()`); `blocks` is a real
+   * top-level parameter on stopStream and is the documented way to attach
+   * interactive elements to a stream.
+   */
   async stop(final?: { markdown?: string; blocks?: AnyBlock[] }): Promise<void> {
     if (!this.#ts) return;
+    const ts = this.#ts;
+    // Clear first: if the API call fails, we must not try to close it again
+    // (e.g. from an error handler) and mask the original error.
+    this.#ts = undefined;
     await this.#client.chat.stopStream({
       channel: this.#channel,
-      ts: this.#ts,
-      ...(final?.markdown ? { markdown_text: final.markdown } : {}),
+      ts,
+      ...(final?.markdown
+        ? { chunks: [{ type: "markdown_text", text: final.markdown }] as never }
+        : {}),
       ...(final?.blocks ? { blocks: final.blocks as never } : {}),
     });
-    this.#ts = undefined;
   }
 
   async #chunks(chunks: AnyChunk[]): Promise<void> {

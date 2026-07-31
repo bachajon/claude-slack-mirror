@@ -6,6 +6,8 @@ import type { Timeline } from "../slack/timeline.js";
 
 export interface RunnerDeps {
   cwd: string;
+  /** Keys explicitly set in .env; see agentEnv(). */
+  operatorEnvKeys: Set<string>;
   approvals: ApprovalRegistry;
   /** Post an approval card and return once it's visible. */
   postApproval: (blocks: ReturnType<typeof approvalBlocks>) => Promise<void>;
@@ -17,42 +19,63 @@ export interface RunResult {
 }
 
 /**
- * Session-scoped variables that must not leak into the agent we spawn.
+ * Build the environment for the spawned agent.
  *
  * If agentline is launched from inside another Claude Code session (a terminal
- * running `claude`, an SDK host, a hook), that parent injects auth and routing
- * pointing at its own short-lived, session-scoped endpoint. Inheriting them
- * makes the child agent fail with `ConnectionRefused` against a proxy it can't
- * reach. Strip them and let the agent resolve credentials the normal way.
+ * running `claude`, an SDK host, a hook), that parent injects a large set of
+ * session-scoped variables: auth and routing pointed at its own short-lived
+ * endpoint, feature flags, model overrides. Inheriting them breaks the child
+ * in ways that are tedious to diagnose — a `ConnectionRefused` against an
+ * unreachable proxy, or a silent hang when an interactive-question tool gets
+ * switched on with nothing able to answer it.
  *
- * `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` are deliberately NOT
- * stripped — those are the operator's own credentials, set in .env.
+ * A denylist can't keep up with that set, so this inverts it: every ambient
+ * CLAUDE_ or ANTHROPIC_ variable is dropped, and only the ones the operator
+ * explicitly wrote in .env survive. Everything else (PATH, HOME, AWS_ vars)
+ * passes through untouched.
  */
-const INHERITED_SESSION_VARS = [
-  "ANTHROPIC_AUTH_TOKEN",
-  "ANTHROPIC_BASE_URL",
-  "CLAUDECODE",
-  "CLAUDE_CODE_ENTRYPOINT",
-  "CLAUDE_CODE_SESSION_ID",
-  "CLAUDE_CODE_HOST_SESSION_ID",
-  "CLAUDE_CODE_CHILD_SESSION",
-  "CLAUDE_CODE_EXECPATH",
-  "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH",
-  "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
-  "CLAUDE_CODE_OAUTH_SCOPES",
-  "CLAUDE_AGENT_SDK_VERSION",
-  "CLAUDE_PID",
-  "CLAUDE_EFFORT",
-];
-
-function agentEnv(): Record<string, string> {
+function agentEnv(operatorEnvKeys: Set<string>): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (value === undefined) continue;
-    if (INHERITED_SESSION_VARS.includes(key)) continue;
+    const isClaudeScoped =
+      key.startsWith("CLAUDE_") || key.startsWith("ANTHROPIC_") || key === "CLAUDECODE";
+    if (isClaudeScoped && !operatorEnvKeys.has(key)) continue;
     env[key] = value;
   }
   return env;
+}
+
+const MAX_CARD_DETAIL = 120;
+
+/**
+ * A short, human-readable line for a tool card: the command for Bash, the
+ * path for file tools, the pattern for search. Never a raw id or a JSON dump.
+ */
+function cardDetail(toolName: string, input: unknown): string | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const r = input as Record<string, unknown>;
+
+  const pick = (...keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = r[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    return undefined;
+  };
+
+  const detail =
+    pick("command", "file_path", "path", "pattern", "query", "url", "description") ??
+    // Fall back to the first short string field rather than dumping JSON.
+    Object.values(r).find(
+      (v): v is string => typeof v === "string" && v.length <= MAX_CARD_DETAIL,
+    );
+
+  if (!detail) return undefined;
+  const oneLine = detail.replace(/\s+/g, " ").trim();
+  return oneLine.length <= MAX_CARD_DETAIL
+    ? oneLine
+    : `${oneLine.slice(0, MAX_CARD_DETAIL - 1)}…`;
 }
 
 /**
@@ -72,16 +95,19 @@ export async function runTurn(
 ): Promise<RunResult> {
   let sessionId = input.resumeSessionId;
   let finalText = "";
-  // Track task-card ids per tool_use so we can flip them to "complete".
-  const taskIds = new Map<string, string>();
+  // tool_use_id -> card label, so the completion update can reuse the tool's
+  // name and argument summary instead of echoing a raw uuid.
+  const taskCards = new Map<string, { title: string; details?: string }>();
 
   const canUseTool = async (
     toolName: string,
     toolInput: Record<string, unknown>,
   ): Promise<PermissionResult> => {
     const sessionKey = sessionId ?? "pending";
+    console.log(`[gate] canUseTool fired: ${toolName}`);
 
     if (deps.approvals.isAlwaysAllowed(sessionKey, toolName)) {
+      console.log(`[gate] ${toolName} already always-allowed`);
       return { behavior: "allow", updatedInput: toolInput };
     }
 
@@ -91,8 +117,10 @@ export async function runTurn(
       toolInput,
     });
 
+    console.log(`[gate] awaiting Slack approval for ${toolName} (id=${request.id})`);
     await deps.postApproval(approvalBlocks(request));
     const result = await decision;
+    console.log(`[gate] ${toolName} -> ${result}`);
 
     if (result === "deny") {
       return {
@@ -112,7 +140,7 @@ export async function runTurn(
       // here, and what makes the resumed session the same one on disk.
       settingSources: ["user", "project", "local"],
       permissionMode: "default",
-      env: agentEnv(),
+      env: agentEnv(deps.operatorEnvKeys),
       ...(input.resumeSessionId ? { resume: input.resumeSessionId } : {}),
       canUseTool,
     },
@@ -130,12 +158,12 @@ export async function runTurn(
           finalText += block.text;
           await timeline.text(block.text);
         } else if (block.type === "tool_use") {
-          taskIds.set(block.id, block.id);
-          await timeline.task({
-            id: block.id,
+          const card = {
             title: block.name,
-            status: "in_progress",
-          });
+            details: cardDetail(block.name, block.input),
+          };
+          taskCards.set(block.id, card);
+          await timeline.task({ id: block.id, ...card, status: "in_progress" });
         }
       }
     }
@@ -145,10 +173,13 @@ export async function runTurn(
       const content = message.message.content;
       if (Array.isArray(content)) {
         for (const block of content) {
-          if (block.type === "tool_result" && taskIds.has(block.tool_use_id)) {
+          const card = block.type === "tool_result"
+            ? taskCards.get(block.tool_use_id)
+            : undefined;
+          if (block.type === "tool_result" && card) {
             await timeline.task({
               id: block.tool_use_id,
-              title: block.tool_use_id,
+              ...card,
               status: block.is_error ? "error" : "complete",
             });
           }

@@ -107,7 +107,7 @@ export function createApp(config: Config): InstanceType<typeof App> {
 
       try {
         const result = await runTurn(
-          { cwd: config.cwd, approvals, postApproval },
+          { cwd: config.cwd, operatorEnvKeys: config.operatorEnvKeys, approvals, postApproval },
           timeline,
           { prompt: e.text!, resumeSessionId },
         );

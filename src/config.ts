@@ -1,10 +1,17 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 export interface Config {
   slackBotToken: string;
   slackAppToken: string;
+  /**
+   * Keys the operator explicitly set in .env. Any CLAUDE_ or ANTHROPIC_
+   * variable NOT in this list is ambient (inherited from whatever launched
+   * us) and is stripped before spawning the agent. See `agentEnv()` in
+   * session/runner.ts.
+   */
+  operatorEnvKeys: Set<string>;
   /**
    * Working directory the agent runs in. This is load-bearing: the Agent SDK
    * resolves sessions from `~/.claude/projects/<encoded-cwd>/`, so a mismatch
@@ -50,13 +57,25 @@ function expectPrefix(name: string, value: string, prefix: string): string {
   return value;
 }
 
-export function loadConfig(): Config {
+/** Parse just the keys out of a .env file (values are loaded by Node itself). */
+export function readEnvFileKeys(path: string): Set<string> {
+  const keys = new Set<string>();
+  if (!existsSync(path)) return keys;
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line);
+    if (match) keys.add(match[1]!);
+  }
+  return keys;
+}
+
+export function loadConfig(operatorEnvKeys = new Set<string>()): Config {
   const cwd = expandHome(clean(process.env.AGENTLINE_CWD) ?? process.cwd());
   if (!existsSync(cwd)) {
     throw new Error(`AGENTLINE_CWD does not exist: ${cwd}`);
   }
 
   return {
+    operatorEnvKeys,
     slackBotToken: expectPrefix(
       "SLACK_BOT_TOKEN",
       required("SLACK_BOT_TOKEN"),
