@@ -1,4 +1,5 @@
 import { listSessions, getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
+import { existsSync } from "node:fs";
 import { backfillSummary } from "../session/backfill.js";
 
 /**
@@ -16,6 +17,8 @@ import { backfillSummary } from "../session/backfill.js";
 export interface ThreadOverrides {
   model?: string;
   permissionMode?: "default" | "plan" | "acceptEdits" | "auto" | "dontAsk";
+  /** Working directory for this thread's sessions (see the `project` command). */
+  cwd?: string;
 }
 
 export interface CommandContext {
@@ -50,6 +53,8 @@ const HELP = `*agentline commands*
 \`unmirror\` — stop streaming it
 \`model <opus|sonnet|haiku|…>\` — set the model for this thread
 \`mode <default|plan|acceptEdits|auto|dontAsk>\` — set the permission mode
+\`project <path>\` — work in a different directory (new threads only)
+\`compact\` — summarize the conversation to free up context
 \`stop\` — interrupt the running turn
 
 Anything else is sent to the agent as a prompt.`;
@@ -95,7 +100,7 @@ export async function handleCommand(
       return `${marker} \`${s.sessionId}\`\n   ${title} — ${formatAge(s.lastModified)}`;
     });
     return {
-      text: `*Recent sessions in* \`${ctx.cwd}\`\n\n${lines.join("\n")}\n\n_Use_ \`attach <session-id>\` _to continue one here._`,
+      text: `*Recent sessions in* \`${ctx.cwd}\`\n\n${lines.join("\n")}\n\n_Use_ \`mirror <session-id>\` _to continue one here._`,
     };
   }
 
@@ -138,6 +143,41 @@ export async function handleCommand(
         ? "Stopped mirroring."
         : "Nothing is being mirrored in this thread.",
     };
+  }
+
+  const project = /^project\s+(\S+)$/i.exec(input);
+  if (project) {
+    const path = project[1]!;
+    if (await ctx.currentSessionId()) {
+      return {
+        text:
+          "This thread already has a session, and a session's directory is fixed " +
+          "for its lifetime. Start a fresh thread and set `project` there.",
+      };
+    }
+    // Validated where the agent actually runs: in the container, only mounted
+    // paths exist, so this check reflects what a turn could really reach.
+    if (!existsSync(path)) {
+      return {
+        text:
+          `\`${path}\` doesn't exist here. If you run agentline in Docker, only ` +
+          "mounted paths are reachable — add the project to docker-compose.yml volumes.",
+      };
+    }
+    ctx.overrides.cwd = path;
+    return { text: `New sessions in this thread will run in \`${path}\`.` };
+  }
+  if (/^project$/i.test(input)) {
+    return {
+      text: `Working directory for new sessions: \`${ctx.overrides.cwd ?? ctx.cwd}\`.`,
+    };
+  }
+
+  if (/^compact$/i.test(input)) {
+    // Claude Code's own slash command; it must run as a turn, not be answered
+    // here. (Restored after an earlier splice-edit deleted this block — see
+    // the regression test in scripts/test-limits.ts.)
+    return { prompt: "/compact" };
   }
 
   const model = /^model\s+(\S+)$/i.exec(input);

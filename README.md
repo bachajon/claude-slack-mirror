@@ -4,7 +4,9 @@ Drive your **local** Claude agent sessions from a **Slack agent timeline** — a
 
 Built for people running Claude Code against a **third-party inference backend** (Amazon Bedrock, Google Vertex AI, the Mantle endpoint, or any custom gateway), who therefore can't use Anthropic's first-party remote-session features but still want to check in on and steer a running session from their phone.
 
-> Status: early. Compiles and runs; the streaming/approval flow needs testing against a live Slack workspace. PRs welcome.
+> Status: working end to end against a live workspace — streaming timeline, approval
+> gates (verified with real button taps), two-way session mirroring, Docker
+> deployment, offline catch-up. Single-operator by design. PRs welcome.
 
 ## Why this exists
 
@@ -119,7 +121,7 @@ this" is a prompt, `help` is a command.
 **`/agentline <subcommand>`** — a namespaced slash command, so it doesn't
 collide with Slack's built-ins. Limited by design: a slash command payload
 carries `channel_id` but **no `thread_ts`**, so it cannot address a specific
-thread. `sessions` and `stop` work from it; `attach`/`model`/`mode` are
+thread. `sessions` and `stop` work from it; `mirror`/`model`/`mode`/`project` are
 thread-scoped and stay message-only, with the slash command saying so instead
 of silently applying them to the wrong place.
 
@@ -127,8 +129,13 @@ of silently applying them to the wrong place.
 - [x] `sessions` — recent sessions for the project, with titles and ages,
       marking the one this thread is bound to.
 - [x] `model <name>` — per-thread model override.
-- [x] `mode <default|plan|acceptEdits>` — per-thread permission mode, warning
-      that `acceptEdits` stops prompting for file edits.
+- [x] `mode <default|plan|acceptEdits|auto|dontAsk>` — per-thread permission
+      mode, with warnings where a mode weakens the Slack gate (`acceptEdits`
+      auto-approves file edits; `auto` hands most decisions to a model
+      classifier). `bypassPermissions` is deliberately not offered. The
+      `auto`/`dontAsk` support was added by the agent itself, driven from a
+      Slack thread — the first feature this project shipped through its own
+      bridge.
 - [x] `/agentline` slash command for `help`, `sessions`, `stop` (see the
       thread-context limitation above).
 - [x] `compact` — summarizes the conversation to free context. Runs as a turn
@@ -160,7 +167,7 @@ from your phone. The SDK exposes everything needed —
 - [x] Own-turn deduplication — turns this service drives are already streamed
       live by the timeline, so the tail skips entries it wrote (`sdk-ts`)
       rather than posting everything twice.
-- [x] **Backfill history into the thread** — `attach` follows up with a
+- [x] **Backfill history into the thread** — `mirror` follows up with a
       summary of where the session left off. Deliberately a window, never a
       dump: sessions routinely reach megabytes (the one this was built in hit
       4.6MB), which is orders of magnitude past Slack's limits and would bury
@@ -185,7 +192,10 @@ from your phone. The SDK exposes everything needed —
       transcript store) and `settings.json` (read-only, for backend
       inheritance) instead of the whole directory, which also holds shell
       snapshots, plugin state, and history.
-- [ ] **Non-root container user** with host uid mapping for clean file ownership.
+- [x] **Non-root container user** — the image accepts UID/GID build args, guards
+      against collisions with the base image's existing ids, and runs as you, so
+      files the agent writes into the mounts aren't root-owned. Verified with
+      `id` in the running container.
 
 ### M6 — Reach
 
@@ -217,10 +227,17 @@ from your phone. The SDK exposes everything needed —
       interrupted and whether it was waiting on you. Re-offering them isn't
       possible: the pending tool call lives in the agent process that shutdown
       terminates, so there is nothing left to approve.
-- [ ] `app_context_changed` handling for context-aware replies.
-- [ ] **Multi-project threads** — one agent process currently serves one
-      default project; `attach` already runs turns in a session's own
-      directory, so per-thread project selection is the natural next step.
+- [x] ~~`app_context_changed` handling~~ — settled as out of scope: it reports
+      which Slack channel/thread you're *viewing*, which only matters for an
+      assistant that answers questions about Slack content. That's the Slack
+      MCP direction this project deliberately declined; the agent works on
+      code, not on your workspace.
+- [x] **Multi-project threads** — `project <path>` sets the working directory
+      for a fresh thread's sessions (refused once a session exists, since a
+      session's directory is fixed for its lifetime). Validated in the process
+      that runs the agent, so under Docker it reflects what's actually
+      mounted. `mirror` continues to follow a session to its own directory
+      regardless.
 
 ### Done
 
