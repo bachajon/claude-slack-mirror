@@ -1,0 +1,12 @@
+# Never bake secrets into an image layer
+.env
+.env.*
+!.env.example
+
+# Host-platform binaries would be wrong inside a Linux image
+node_modules/
+dist/
+
+.git/
+*.log
+docs/

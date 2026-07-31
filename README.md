@@ -88,7 +88,42 @@ Until this is done, nothing else can be trusted.
 - [ ] `/compact` — long threads will otherwise exhaust context with no recourse.
 - [ ] **Notification hygiene** — distinguish "needs you" from progress noise.
 
-### M4 — Reach
+### M4 — Adopt an existing session
+
+Today a Slack thread can only start a *new* session. The common real case is
+the opposite: you already have a long session on disk and want to continue it
+from your phone. The SDK exposes everything needed —
+`listSessions({dir})`, `getSessionInfo(id)`, `getSessionMessages(id, {limit, offset})`,
+`forkSession(id, {upToMessageId, title})`.
+
+- [ ] **Attach** an existing session id to a Slack thread. Cheap: write the
+      mapping into `threads.json` and the next turn resumes it. No data moves.
+- [ ] **`/sessions` picker** — list recent sessions for the agent's cwd with
+      title, last-modified, and size, so you can pick one without knowing UUIDs.
+- [ ] **Fork-on-attach (default).** Driving a long session from Slack mutates
+      it. `forkSession()` branches first so the original stays pristine; make
+      this the default and require a flag to attach in place.
+- [ ] **Backfill history into the thread** — replay prior turns as Slack
+      messages for context. Needs M1 chunking first: a long session is far past
+      Slack's limits, so this must summarize or window (last N turns) rather
+      than dump. `getSessionMessages` returns the post-compaction chain, which
+      is the right source.
+
+### M5 — Deployment
+
+- [x] **Dockerized** — `Dockerfile`, `.dockerignore`, `docker-compose.yml`.
+      Two non-obvious constraints are handled: dependencies install *inside*
+      the image (the SDK's native binary is per-platform, so a host
+      `node_modules` is the wrong architecture), and the project mounts at its
+      *identical absolute path* (sessions are keyed by encoded cwd, so mounting
+      at `/workspace` silently forks the session store away from the host).
+- [ ] **Verify the container end to end** — build, run, confirm a session
+      created in-container is visible to `claude --resume` on the host.
+- [ ] **Narrower `~/.claude` mount.** Mounting the whole directory exposes every
+      project's transcripts; scope it once settings-inheritance needs are clear.
+- [ ] **Non-root container user** with host uid mapping for clean file ownership.
+
+### M6 — Reach
 
 - [ ] **Image and file output** — charts, screenshots, generated artifacts are
       invisible today. (afk-code extracts images and uploads with a path caption)
