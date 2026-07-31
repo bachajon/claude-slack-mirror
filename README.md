@@ -47,7 +47,36 @@ Requires Node ≥ 20 and a working local `claude` install (interactive `claude -
 
 agentline sets no backend config of its own. Point your local `claude` at Bedrock first (either `claude` → `/setup-bedrock`, which writes to `~/.claude/settings.json`, or export `CLAUDE_CODE_USE_BEDROCK=1` + `AWS_REGION`), confirm `claude` works, then run agentline in that same environment.
 
+## Testing
+
+Two smoke scripts cover the layers independently, so neither needs a human in
+the loop:
+
+```bash
+npx tsx scripts/smoke-slack.ts <channel-id>   # Slack rendering, no agent
+npx tsx scripts/smoke-agent.ts                # agent + gate + resume, no Slack
+```
+
+`smoke-slack` drives `Timeline` against the live API (stream open, task cards
+in each state, chunked text, close-with-blocks). It catches the class of bug
+that only appears on real calls — the `streaming_mode_mismatch` from mixing
+chunk and top-level text forms showed up here in seconds.
+
+`smoke-agent` runs real Claude turns with Slack stubbed and approvals
+auto-granted, asserting the gate fires, the transcript lands where the CLI
+looks, and a resumed session still remembers the first turn.
+
 ## Constraints & open questions
+
+- **Not every tool call is gated.** Claude Code classifies some commands as
+  trivially safe and auto-approves them before the permission callback runs —
+  a bare `echo` never prompts, while `touch …` does. The gate is a
+  meaningful control over state-changing work, not a guarantee that you see
+  every action.
+- **"Always allow" is per-tool, not per-command.** Approving `Bash` once with
+  "Always allow" grants unrestricted shell for the rest of that session, which
+  is much broader than Claude Code's own scoped rules (`Bash(ls *)`). Prefer
+  "Allow once" for `Bash` until this is tightened.
 
 - **One machine.** Sessions resolve by encoded `cwd` on the local disk; this is inherently single-host. Reach it from your phone via Slack, which is the point.
 - **Single-writer.** Turns are serialized per thread. Don't drive the same session from a terminal and Slack simultaneously — the transcript has no locking.
