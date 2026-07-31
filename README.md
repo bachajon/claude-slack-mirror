@@ -43,6 +43,23 @@ Requires Node ≥ 20 and a working local `claude` install (interactive `claude -
    ```
 5. Open the app's **Messages** tab in Slack and send it a task.
 
+### Credentials
+
+The agent needs its own credentials — an interactive Claude Code login is not
+always enough. On some setups (notably the desktop app) auth is injected into
+that app's own child processes and never persisted to disk, so a standalone
+service gets `Not logged in · Please run /login`.
+
+- **Subscription:** run `claude setup-token` and put the result in `.env` as
+  `CLAUDE_CODE_OAUTH_TOKEN`.
+- **API key:** set `ANTHROPIC_API_KEY`.
+- **Enterprise:** Claude Code's [`apiKeyHelper`](https://code.claude.com/docs/en/settings)
+  setting runs a script to mint credentials dynamically (refresh interval via
+  `CLAUDE_CODE_API_KEY_HELPER_TTL_MS`), which suits secret-manager setups and
+  avoids a static token on disk. Note it feeds `X-Api-Key`/`Authorization:
+  Bearer`, so it expects a real API key — a subscription OAuth token fails
+  there with `Invalid API key`.
+
 ### Using Amazon Bedrock
 
 agentline sets no backend config of its own. Point your local `claude` at Bedrock first (either `claude` → `/setup-bedrock`, which writes to `~/.claude/settings.json`, or export `CLAUDE_CODE_USE_BEDROCK=1` + `AWS_REGION`), confirm `claude` works, then run agentline in that same environment.

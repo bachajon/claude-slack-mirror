@@ -16,7 +16,22 @@ if (existsSync(envPath)) {
 
 async function main(): Promise<void> {
   const config = loadConfig(operatorEnvKeys);
-  const app = createApp(config);
+  const { app, shutdown } = createApp(config);
+
+  // Containers and supervisors stop with SIGTERM; Ctrl-C sends SIGINT. Both
+  // need the same teardown, and a second signal should force the exit rather
+  // than hang if teardown itself is stuck.
+  let stopping = false;
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.on(signal, () => {
+      if (stopping) process.exit(130);
+      stopping = true;
+      console.log(`\n${signal} received, shutting down…`);
+      shutdown()
+        .then(() => process.exit(0))
+        .catch(() => process.exit(1));
+    });
+  }
 
   await app.start();
   // eslint-disable-next-line no-console
