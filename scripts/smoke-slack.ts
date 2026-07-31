@@ -85,6 +85,15 @@ async function main(): Promise<void> {
   });
   step("task card -> error");
 
+  // Oversized payload: previously this failed the call outright.
+  const big =
+    "Chunking check. " +
+    "The quick brown fox jumps over the lazy dog. ".repeat(400) +
+    "\n\n```js\n" + "const x = 1;\n".repeat(300) + "```\n" +
+    "Tail after a long fenced block.";
+  await timeline.text(big);
+  step(`oversized text (${big.length} chars) chunked and delivered`);
+
   // Closing with interactive blocks is the approval-gate path.
   const request = {
     id: "smoke-approval",

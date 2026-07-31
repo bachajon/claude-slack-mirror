@@ -54,18 +54,21 @@ Derived from reading the source of the two closest prior projects; see
 architectural caveat (afk-code drives a PTY and sends *keystrokes*, so its
 command set doesn't port directly — the capabilities do, via SDK options).
 
-### M1 — Reliable delivery (blocks everyday use)
+### M1 — Reliable delivery (blocks everyday use) — **done**
 
-Right now a long answer or a chatty turn can fail the Slack call outright.
-Until this is done, nothing else can be trusted.
-
-- [ ] **Chunk outgoing text** to Slack's limits before sending.
-      (afk-code: `chunkMessage()`, `MAX_MESSAGE_LENGTH = 4000`; OpenClaw: `limits.ts`)
-- [ ] **Send queue with pacing + retry** on 429/5xx, instead of one unpaced
-      `appendStream` per block. (afk-code: 100ms between chunks)
+- [x] **Chunk outgoing text**, splitting on paragraph → line → word boundaries
+      and keeping markdown code fences balanced across the split.
+- [x] **Roll over to a new stream message** near Slack's per-message ceiling.
+      This was the actual bug: a single 3,500-char append is fine, but a stream
+      dies with `msg_too_long` once its *cumulative* content passes ~12,000
+      chars — so chunking alone never fixed it. Measured with
+      `scripts/probe-limits.ts`; verified by delivering a 21,959-char payload.
+- [x] **Send queue with pacing + retry** — serialized sends, 120ms spacing,
+      retry on rate limits (honoring `Retry-After`) and transient 5xx, while
+      failing fast on malformed requests that would fail identically on retry.
+- [x] **Truncate oversized tool output** in task-card details.
 - [ ] **Markdown fallback** — degrade to plain text rather than failing when
       the model emits markup Slack won't parse. (OpenClaw: `blocks-fallback.ts`)
-- [ ] **Truncate oversized tool output** in task-card details.
 
 ### M2 — Control (needed to run it unattended)
 

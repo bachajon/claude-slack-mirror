@@ -1,0 +1,65 @@
+#!/usr/bin/env node
+/**
+ * Unit tests for outbound size handling. Pure functions — no Slack, no model,
+ * no credentials, runs in milliseconds.
+ *
+ *   npx tsx scripts/test-limits.ts
+ */
+import { chunkText, truncateDetail, MAX_TEXT_CHUNK } from "../src/slack/limits.js";
+
+let failures = 0;
+
+function check(name: string, condition: boolean, detail = ""): void {
+  if (condition) {
+    console.log(`  ✓ ${name}`);
+  } else {
+    console.error(`  ✗ ${name}${detail ? ` — ${detail}` : ""}`);
+    failures += 1;
+  }
+}
+
+console.log("limits\n");
+
+// Short text is passed through untouched.
+check("short text is one chunk", chunkText("hello").length === 1);
+check("empty text yields no chunks", chunkText("").length === 0);
+
+// Every chunk must be under the cap — the whole point.
+const long = "word ".repeat(4000);
+const chunks = chunkText(long);
+check("long text is split", chunks.length > 1, `got ${chunks.length}`);
+check(
+  "every chunk within limit",
+  chunks.every((c) => c.length <= MAX_TEXT_CHUNK),
+  `max was ${Math.max(...chunks.map((c) => c.length))}`,
+);
+check(
+  "no content lost",
+  chunks.join("").replace(/\s/g, "") === long.replace(/\s/g, ""),
+);
+
+// Prefer paragraph boundaries.
+const paragraphs = `${"a".repeat(2000)}\n\n${"b".repeat(2000)}`;
+const split = chunkText(paragraphs);
+check("splits on paragraph boundary", split[0]!.trim().endsWith("a"));
+
+// Code fences must not be left dangling across a split.
+const code = `Here you go:\n\`\`\`js\n${"const x = 1;\n".repeat(400)}\`\`\`\ndone`;
+const codeChunks = chunkText(code);
+const balanced = codeChunks.every((c) => (c.match(/```/g) ?? []).length % 2 === 0);
+check("code fences balanced in every chunk", balanced, "an unclosed fence breaks rendering");
+
+// A single unbroken token longer than the limit still has to be split.
+const giant = "x".repeat(MAX_TEXT_CHUNK * 2);
+const giantChunks = chunkText(giant);
+check(
+  "hard-cuts an unbreakable run",
+  giantChunks.length > 1 && giantChunks.every((c) => c.length <= MAX_TEXT_CHUNK),
+);
+
+// Details are single-line and capped.
+check("detail collapses newlines", !truncateDetail("a\nb").includes("\n"));
+check("detail is capped", truncateDetail("z".repeat(5000)).length <= 500);
+
+console.log(failures ? `\n${failures} failure(s)` : "\nAll limits tests passed.");
+process.exit(failures ? 1 : 0);
