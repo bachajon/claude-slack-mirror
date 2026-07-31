@@ -17,6 +17,11 @@ export interface RunnerDeps {
   sessionKey: string;
   /** Slack user to @-mention on approval cards, so a phone push fires. */
   notifyUserId?: string;
+  /**
+   * Receives a handle to the running query so the turn can be aborted from
+   * outside (see the interrupt path in slack/app.ts).
+   */
+  onQuery?: (handle: { close: () => void }) => void;
   /** Post an approval card and return once it's visible. */
   postApproval: (blocks: ReturnType<typeof approvalBlocks>) => Promise<void>;
 }
@@ -24,6 +29,8 @@ export interface RunnerDeps {
 export interface RunResult {
   sessionId: string | undefined;
   finalText: string;
+  /** True when the turn was aborted rather than finishing on its own. */
+  interrupted: boolean;
 }
 
 /**
@@ -139,6 +146,7 @@ export async function runTurn(
     return { behavior: "allow", updatedInput: toolInput };
   };
 
+  let interrupted = false;
   const response = query({
     prompt: input.prompt,
     options: {
@@ -154,7 +162,15 @@ export async function runTurn(
     },
   });
 
-  for await (const message of response) {
+  deps.onQuery?.({
+    close: () => {
+      interrupted = true;
+      response.close();
+    },
+  });
+
+  try {
+    for await (const message of response) {
     // Capture the session id as early as it's available.
     if (message.type === "system" && message.subtype === "init") {
       sessionId = message.session_id;
@@ -195,10 +211,15 @@ export async function runTurn(
       }
     }
 
-    if (message.type === "result") {
-      sessionId = message.session_id;
+      if (message.type === "result") {
+        sessionId = message.session_id;
+      }
     }
+  } catch (error) {
+    // close() tears down the stream mid-iteration; that surfaces as an error
+    // here and is expected, not a failure worth propagating.
+    if (!interrupted) throw error;
   }
 
-  return { sessionId, finalText };
+  return { sessionId, finalText, interrupted };
 }
