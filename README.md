@@ -190,8 +190,11 @@ from your phone. The SDK exposes everything needed —
 
 ### M6 — Reach
 
-- [ ] **Image and file output** — charts, screenshots, generated artifacts are
-      invisible today. (afk-code extracts images and uploads with a path caption)
+- [x] **Image output** — images the agent writes are uploaded to the thread
+      with their path as the caption. Images only: uploading every touched file
+      would push source content into Slack for no reason. Capped at 5 files and
+      8MB each. Requires the `files:write` scope; without it the thread says so
+      once rather than silently dropping the image.
 - [x] **`doctor`** (`npm run doctor`) validates config, credentials, Slack
       scopes, and the session store before first run. Every failure hit during
       development was a config problem that surfaced late and confusingly — a

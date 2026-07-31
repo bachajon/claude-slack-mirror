@@ -37,6 +37,8 @@ export interface RunResult {
   interrupted: boolean;
   /** True when the conversation was compacted during this turn. */
   compacted: boolean;
+  /** Image files the agent wrote this turn, for upload to Slack. */
+  artifacts: string[];
 }
 
 /**
@@ -154,6 +156,7 @@ export async function runTurn(
 
   let interrupted = false;
   let compacted = false;
+  const artifacts = new Set<string>();
   const response = query({
     prompt: input.prompt,
     options: {
@@ -190,6 +193,17 @@ export async function runTurn(
           finalText += block.text;
           await timeline.text(block.text);
         } else if (block.type === "tool_use") {
+          // Images the agent writes are invisible in a text transcript, so
+          // collect them for upload. Only images: uploading every touched file
+          // would leak source content into Slack unnecessarily.
+          const path = (block.input as { file_path?: unknown })?.file_path;
+          if (
+            typeof path === "string" &&
+            /\.(png|jpe?g|gif|webp|svg)$/i.test(path) &&
+            ["Write", "Edit", "NotebookEdit"].includes(block.name)
+          ) {
+            artifacts.add(path);
+          }
           const card = {
             title: block.name,
             details: cardDetail(block.name, block.input),
@@ -229,5 +243,5 @@ export async function runTurn(
     if (!interrupted) throw error;
   }
 
-  return { sessionId, finalText, interrupted, compacted };
+  return { sessionId, finalText, interrupted, compacted, artifacts: [...artifacts] };
 }
