@@ -1,4 +1,4 @@
-import { listSessions, getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
+import { listSessions, getSessionInfo, forkSession } from "@anthropic-ai/claude-agent-sdk";
 
 /**
  * Text commands.
@@ -35,7 +35,8 @@ const HELP = `*agentline commands*
 
 \`help\` — this message
 \`sessions\` — list recent Claude sessions in this project
-\`attach <session-id>\` — continue an existing session in this thread
+\`attach <session-id>\` — branch an existing session into this thread
+\`attach <session-id> --here\` — write to it directly instead of branching
 \`model <opus|sonnet|haiku|…>\` — set the model for this thread
 \`mode <default|plan|acceptEdits>\` — set the permission mode
 \`stop\` — interrupt the running turn
@@ -79,9 +80,10 @@ export async function handleCommand(
     };
   }
 
-  const attach = /^attach\s+([0-9a-f-]{36})$/i.exec(input);
+  const attach = /^attach\s+([0-9a-f-]{36})\s*(--here)?$/i.exec(input);
   if (attach) {
     const sessionId = attach[1]!;
+    const inPlace = Boolean(attach[2]);
     // Search every project, not just this one: the session you want to adopt
     // often belongs to a different directory (a desktop-app conversation, a
     // different repo). Omitting `dir` makes the SDK search all of them.
@@ -98,17 +100,41 @@ export async function handleCommand(
     // directory the session belongs to — otherwise `resume` looks in the wrong
     // place and silently starts a fresh conversation.
     const sessionCwd = info.cwd ?? ctx.cwd;
-    await ctx.attach(sessionId, sessionCwd);
     const title = info.customTitle ?? info.summary ?? "untitled";
     const elsewhere =
       sessionCwd !== ctx.cwd
-        ? `\n:file_folder: This session lives in \`${sessionCwd}\`, so this thread will run there instead of the default project.`
+        ? `\n:file_folder: Runs in \`${sessionCwd}\`, where that session lives.`
         : "";
+
+    if (inPlace) {
+      await ctx.attach(sessionId, sessionCwd);
+      return {
+        text:
+          `Attached *in place* to \`${sessionId}\`\n_${title}_${elsewhere}\n\n` +
+          ":warning: This thread now writes to that transcript directly. If any " +
+          "other surface (a terminal, the desktop app) is using it at the same " +
+          "time, both are appending to one file with no locking and the history " +
+          "will interleave. Prefer plain `attach` unless you know it's idle.",
+      };
+    }
+
+    // Branch by default. Attaching in place to a session that another surface
+    // is actively writing corrupts both views — there is no locking on the
+    // transcript — and that is the common case, since the session you want to
+    // adopt is usually the one you were just using.
+    const fork = await forkSession(sessionId, {
+      dir: sessionCwd,
+      title: `${title} (slack)`,
+    });
+    await ctx.attach(fork.sessionId, sessionCwd);
     return {
       text:
-        `Attached to \`${sessionId}\`\n_${title}_${elsewhere}\n\n` +
-        "Next message continues that session. This thread now *writes to* it — " +
-        "the same transcript `claude --resume` opens.",
+        `Branched \`${sessionId}\`\n_${title}_${elsewhere}\n\n` +
+        `This thread continues as \`${fork.sessionId}\` with the full history ` +
+        "copied. The original is untouched, so whatever else is using it keeps " +
+        "working.\n\n" +
+        `_Resume the branch locally:_ \`cd ${sessionCwd} && claude --resume ${fork.sessionId}\`\n` +
+        "_Use_ `attach <id> --here` _to write to the original instead._",
     };
   }
   if (/^attach\b/i.test(input)) {
