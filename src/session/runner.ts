@@ -1,7 +1,7 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApprovalRegistry } from "../approval/registry.js";
-import { approvalBlocks } from "../slack/blocks.js";
+import { approvalBlocks, userQuestionBlocks } from "../slack/blocks.js";
 import type { Timeline } from "../slack/timeline.js";
 
 export interface RunnerDeps {
@@ -140,17 +140,34 @@ export async function runTurn(
       toolInput,
     });
 
-    console.log(`[gate] awaiting Slack approval for ${toolName} (id=${request.id})`);
-    await deps.postApproval(approvalBlocks(request, deps.notifyUserId));
-    const result = await decision;
-    console.log(`[gate] ${toolName} -> ${result}`);
+    const blocks =
+      toolName === "AskUserQuestion"
+        ? userQuestionBlocks(request, deps.notifyUserId)
+        : approvalBlocks(request, deps.notifyUserId);
 
-    if (result === "deny") {
+    console.log(`[gate] awaiting Slack approval for ${toolName} (id=${request.id})`);
+    await deps.postApproval(blocks);
+    const { decision: resolvedDecision, userAnswer } = await decision;
+    console.log(`[gate] ${toolName} -> ${resolvedDecision}`);
+
+    if (resolvedDecision === "deny") {
       return {
         behavior: "deny",
         message: "The operator denied this action in Slack.",
       };
     }
+
+    // For AskUserQuestion, pass the selected option back to Claude as the
+    // tool answer so it knows what the user chose.
+    if (toolName === "AskUserQuestion" && userAnswer) {
+      const input = toolInput as { questions?: { question: string }[] };
+      const answers: Record<string, string> = {};
+      if (input.questions?.length) {
+        answers[input.questions[0].question] = userAnswer;
+      }
+      return { behavior: "allow", updatedInput: { ...toolInput, answers } };
+    }
+
     return { behavior: "allow", updatedInput: toolInput };
   };
 
