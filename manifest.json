@@ -31,7 +31,7 @@
   },
   "settings": {
     "event_subscriptions": {
-      "bot_events": ["message.im", "app_home_opened", "assistant_thread_started"]
+      "bot_events": ["message.im", "app_home_opened"]
     },
     "interactivity": {
       "is_enabled": true
