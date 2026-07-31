@@ -21,7 +21,7 @@ const envPath = resolve(process.cwd(), ".env");
 if (existsSync(envPath)) loadEnvFile(envPath);
 
 const REQUIRED_SCOPES = ["assistant:write", "chat:write", "im:history", "im:read", "im:write"];
-const OPTIONAL_SCOPES = ["commands"];
+const OPTIONAL_SCOPES = ["commands", "files:write"];
 
 let failures = 0;
 let warnings = 0;
@@ -112,8 +112,14 @@ async function main(): Promise<void> {
         else fail(`missing scope ${scope}`, "Update the app manifest, then Reinstall to Workspace");
       }
       for (const scope of OPTIONAL_SCOPES) {
-        if (granted.includes(scope)) pass(`scope ${scope} (slash commands)`);
-        else warn(`no ${scope} scope — /agentline will not work`, "Add it and reinstall");
+        if (granted.includes(scope)) pass(`scope ${scope}`);
+        else {
+          const why =
+            scope === "commands"
+              ? "/agentline will not work"
+              : "image artifacts can't be uploaded";
+          warn(`no ${scope} scope — ${why}`, "Add it to the manifest and reinstall");
+        }
       }
     } catch (error) {
       fail(`Slack auth failed: ${(error as Error).message}`, "Check the token, or reinstall the app");
