@@ -150,8 +150,9 @@ export function createApp(config: Config): AgentlineApp {
     const command = await handleCommand(e.text, {
       cwd: config.cwd,
       overrides: threadOverrides,
-      currentSessionId: () => sessions.get(e.channel, threadTs),
-      attach: (sessionId) => sessions.set(e.channel, threadTs, sessionId),
+      currentSessionId: async () => (await sessions.get(e.channel, threadTs))?.sessionId,
+      attach: (sessionId, sessionCwd) =>
+        sessions.set(e.channel, threadTs, sessionId, sessionCwd),
     }).catch((error) => ({ text: `Command failed: ${(error as Error).message}` }));
 
     if (command) {
@@ -174,7 +175,10 @@ export function createApp(config: Config): AgentlineApp {
       });
 
       const timeline = new Timeline(client, e.channel, threadTs);
-      const resumeSessionId = await sessions.get(e.channel, threadTs);
+      const binding = await sessions.get(e.channel, threadTs);
+      const resumeSessionId = binding?.sessionId;
+      // An adopted session may live in another project; run turns where it lives.
+      const turnCwd = binding?.cwd || config.cwd;
 
       const postApproval = async (blocks: Parameters<typeof timeline.blocks>[0]) => {
         // Per Slack docs, interactive blocks belong on chat.stopStream, not
@@ -195,7 +199,7 @@ export function createApp(config: Config): AgentlineApp {
       try {
         const result = await runTurn(
           {
-            cwd: config.cwd,
+            cwd: turnCwd,
             operatorEnvKeys: config.operatorEnvKeys,
             approvals,
             sessionKey: lockKey,
@@ -211,7 +215,7 @@ export function createApp(config: Config): AgentlineApp {
 
         const isNewSession = Boolean(result.sessionId) && !resumeSessionId;
         if (result.sessionId) {
-          await sessions.set(e.channel, threadTs, result.sessionId);
+          await sessions.set(e.channel, threadTs, result.sessionId, turnCwd);
         }
 
         // On the first turn of a thread, surface the exact resume command.
@@ -219,7 +223,7 @@ export function createApp(config: Config): AgentlineApp {
         // only finds this transcript when run from the agent's cwd — running
         // it from anywhere else reports "No conversation found".
         const footer = isNewSession
-          ? `\n\n_Resume locally:_ \`cd ${config.cwd} && claude --resume ${result.sessionId}\``
+          ? `\n\n_Resume locally:_ \`cd ${turnCwd} && claude --resume ${result.sessionId}\``
           : undefined;
 
         const closing = result.interrupted

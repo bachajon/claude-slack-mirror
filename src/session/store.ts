@@ -10,9 +10,21 @@ import { dirname, join } from "node:path";
  * the conversation itself lives in Claude's own transcript at
  * `~/.claude/projects/<encoded-cwd>/<session-id>.jsonl`.
  */
+/** What a Slack thread is bound to. */
+export interface ThreadBinding {
+  sessionId: string;
+  /**
+   * Working directory the session lives under. Stored because sessions are
+   * keyed by encoded cwd: a thread that adopted a session from another
+   * project has to run its turns in *that* directory, or `resume` looks in
+   * the wrong place and silently starts a fresh session.
+   */
+  cwd: string;
+}
+
 export class SessionStore {
   #path: string;
-  #map = new Map<string, string>();
+  #map = new Map<string, ThreadBinding>();
   #loaded = false;
 
   constructor(stateDir: string) {
@@ -23,8 +35,15 @@ export class SessionStore {
     if (this.#loaded) return;
     try {
       const raw = await readFile(this.#path, "utf8");
-      const parsed = JSON.parse(raw) as Record<string, string>;
-      this.#map = new Map(Object.entries(parsed));
+      const parsed = JSON.parse(raw) as Record<string, string | ThreadBinding>;
+      // Older files stored a bare session id string; treat those as bindings
+      // with an unknown cwd so existing threads keep working.
+      this.#map = new Map(
+        Object.entries(parsed).map(([key, value]) => [
+          key,
+          typeof value === "string" ? { sessionId: value, cwd: "" } : value,
+        ]),
+      );
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT") throw error;
@@ -45,14 +64,19 @@ export class SessionStore {
     return `${channel}:${threadTs}`;
   }
 
-  async get(channel: string, threadTs: string): Promise<string | undefined> {
+  async get(channel: string, threadTs: string): Promise<ThreadBinding | undefined> {
     await this.#load();
     return this.#map.get(SessionStore.key(channel, threadTs));
   }
 
-  async set(channel: string, threadTs: string, sessionId: string): Promise<void> {
+  async set(
+    channel: string,
+    threadTs: string,
+    sessionId: string,
+    cwd: string,
+  ): Promise<void> {
     await this.#load();
-    this.#map.set(SessionStore.key(channel, threadTs), sessionId);
+    this.#map.set(SessionStore.key(channel, threadTs), { sessionId, cwd });
     await this.#persist();
   }
 }
