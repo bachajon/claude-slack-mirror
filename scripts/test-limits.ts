@@ -109,6 +109,16 @@ console.log("\nsession store\n");
   // Monotonic: an older ts must not move the marker backwards.
   await store.markSeen("C1", "T1", "1784000000.000000");
   check("markSeen is monotonic", (await store.get("C1", "T1"))?.lastSeenTs === "1785000000.000000");
+
+  // Attach safeguard: one live thread per session. findBySession only returns a
+  // *mirrored* binding, and remove() clears it so a relocate can rebind.
+  const found = await store.findBySession("sess-1");
+  check("findBySession locates the mirrored thread", found?.channel === "C1" && found?.threadTs === "T1");
+  check("findBySession ignores unknown sessions", (await store.findBySession("nope")) === undefined);
+  await store.set("C2", "T2", "sess-2", "/proj"); // bound but not mirrored
+  check("findBySession skips un-mirrored bindings", (await store.findBySession("sess-2")) === undefined);
+  await store.remove("C1", "T1");
+  check("remove clears the binding", (await store.findBySession("sess-1")) === undefined);
 }
 
 // --- commands ---------------------------------------------------------------
@@ -122,7 +132,6 @@ console.log("\ncommands\n");
     cwd: process.cwd(),
     overrides: {} as Record<string, unknown>,
     currentSessionId: async () => sid,
-    startMirror: async () => {},
     stopMirror: () => false,
   });
   check("help is a command", Boolean((await handleCommand("help", mk()))?.text));

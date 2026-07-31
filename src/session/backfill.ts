@@ -49,6 +49,42 @@ function readableText(message: unknown): { role: string; text: string; tools: st
 }
 
 /**
+ * Render the last `limit` messages of a session as Slack-ready text, for the
+ * one-time replay when `attach` binds a thread.
+ *
+ * Unlike backfillSummary this is not squeezed into a single Slack message — the
+ * caller chunks the result — because attach is an explicit "show me the last N"
+ * with a user-chosen depth, not a one-glance orientation. `limit` counts raw
+ * transcript entries scanned; tool-plumbing turns produce no line, so the
+ * number of lines shown can be smaller.
+ */
+export async function renderMessages(options: {
+  sessionId: string;
+  cwd: string;
+  limit: number;
+}): Promise<string | null> {
+  const all = await getSessionMessages(options.sessionId, { dir: options.cwd });
+  if (all.length === 0) return null;
+
+  const lines: string[] = [];
+  for (const entry of all.slice(-options.limit)) {
+    const readable = readableText((entry as { message?: unknown }).message);
+    if (!readable) continue;
+    if (readable.role === "user") {
+      if (!readable.text) continue; // skip synthetic tool-result turns
+      lines.push(`*You:* ${oneLine(readable.text)}`);
+    } else if (readable.role === "assistant") {
+      if (readable.text) lines.push(`*Claude:* ${oneLine(readable.text)}`);
+      else if (readable.tools.length) lines.push(`_ran ${[...new Set(readable.tools)].join(", ")}_`);
+    }
+  }
+  if (lines.length === 0) return null;
+
+  const header = `*Replaying the last ${lines.length} message(s)* (of ${all.length} total)\n\n`;
+  return `${header}${lines.join("\n")}`;
+}
+
+/**
  * Returns a Slack-ready summary of a session's recent activity, or null when
  * there's nothing worth showing.
  */

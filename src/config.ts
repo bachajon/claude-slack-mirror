@@ -26,6 +26,17 @@ export interface Config {
    * defaulting to the whole workspace.
    */
   allowedUsers: Set<string>;
+  /**
+   * Loopback port for the control endpoint the `attach-slack` skill calls to
+   * create a mirror thread from the CLI side. Bound to 127.0.0.1 only.
+   */
+  controlPort: number;
+  /**
+   * Slack user whose DM new attach threads are created in. Optional when
+   * exactly one user is allowed (that user is used); required to disambiguate
+   * when more than one is.
+   */
+  attachUser?: string;
 }
 
 function required(name: string): string {
@@ -98,6 +109,8 @@ export function loadConfig(operatorEnvKeys = new Set<string>()): Config {
     ),
     stateDir: expandHome(clean(process.env.AGENTLINE_STATE_DIR) ?? "~/.agentline"),
     allowedUsers: parseUserList(clean(process.env.AGENTLINE_ALLOWED_USERS)),
+    controlPort: Number(clean(process.env.AGENTLINE_CONTROL_PORT) ?? 4319),
+    attachUser: clean(process.env.AGENTLINE_ATTACH_USER)?.toUpperCase(),
   };
 }
 

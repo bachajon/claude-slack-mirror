@@ -1,10 +1,13 @@
 import bolt from "@slack/bolt";
+import { getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
+import { createServer, type Server } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { basename } from "node:path";
 import type { Config } from "../config.js";
 import { ApprovalRegistry } from "../approval/registry.js";
 import { SessionStore } from "../session/store.js";
 import { SessionMirror } from "../session/mirror.js";
+import { renderMessages } from "../session/backfill.js";
 import { chunkText } from "./limits.js";
 import { runTurn } from "../session/runner.js";
 import { Timeline } from "./timeline.js";
@@ -22,12 +25,28 @@ const MAX_UPLOADS = 5;
 const MIRROR_IDLE_MS = 30_000;
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 
+export interface AttachRequest {
+  sessionId: string;
+  cwd?: string;
+  messages?: number;
+  force?: boolean;
+}
+
+export interface AttachResult {
+  ok: boolean;
+  error?: string;
+  url?: string;
+  threadTs?: string;
+}
+
 export interface AgentlineApp {
   app: InstanceType<typeof App>;
   /** Report messages that arrived while the service was down. */
   catchUp: () => Promise<void>;
   /** Restart transcript tails that were active before shutdown. */
   resumeMirrors: () => Promise<void>;
+  /** Start the loopback control endpoint the `attach-slack` skill calls. */
+  startControl: () => void;
   /**
    * Stop cleanly: refuse new turns, abort in-flight ones, deny anything
    * waiting on a human, and close the Slack connection. Without this a
@@ -176,6 +195,139 @@ export function createApp(config: Config): AgentlineApp {
     }
   }
 
+  /** Slack permalink for a message, or undefined if the call fails. */
+  async function permalink(channel: string, ts: string): Promise<string | undefined> {
+    try {
+      const r = await app.client.chat.getPermalink({ channel, message_ts: ts });
+      return r.permalink;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The Slack user whose DM new attach threads are created in. */
+  function attachUserId(): string {
+    if (config.attachUser) return config.attachUser;
+    if (config.allowedUsers.size === 1) return [...config.allowedUsers][0]!;
+    throw new Error(
+      "Set AGENTLINE_ATTACH_USER to the Slack user id that attach threads should DM " +
+        "(more than one user is in AGENTLINE_ALLOWED_USERS, so it's ambiguous).",
+    );
+  }
+
+  /**
+   * Create a Slack thread that mirrors a session, replay recent history into
+   * it, and bind it so replies drive that session. Called by the control
+   * endpoint (the `attach-slack` skill), not from Slack — that keeps every
+   * thread mapped to a real session instead of letting the UI spawn empty ones.
+   */
+  async function attach(req: AttachRequest): Promise<AttachResult> {
+    const info = await getSessionInfo(req.sessionId);
+    if (!info) return { ok: false, error: `No session ${req.sessionId} found on this machine.` };
+    const sessionCwd = info.cwd ?? req.cwd ?? config.cwd;
+
+    // Safeguard: one live thread per session. Reject unless force relocates it.
+    const existing = await sessions.findBySession(req.sessionId);
+    if (existing) {
+      const url = await permalink(existing.channel, existing.threadTs);
+      if (!req.force) {
+        return {
+          ok: false,
+          error:
+            `Session ${req.sessionId} is already attached to a thread${url ? ` (${url})` : ""}. ` +
+            "Send `unmirror` there, or attach again with force to move it.",
+        };
+      }
+      const oldKey = SessionStore.key(existing.channel, existing.threadTs);
+      mirrors.get(oldKey)?.stop();
+      mirrors.delete(oldKey);
+      await sessions.remove(existing.channel, existing.threadTs);
+      console.log(`[attach] relocating ${req.sessionId} from ${oldKey}`);
+    }
+
+    const userId = attachUserId();
+    const dm = await app.client.conversations.open({ users: userId });
+    const channel = dm.channel?.id;
+    if (!channel) return { ok: false, error: "Could not open a DM to the operator." };
+
+    const title = info.customTitle ?? info.summary ?? "untitled";
+    const parent = await app.client.chat.postMessage({
+      channel,
+      markdown_text:
+        `:link: *Attached a session to this thread*\n_${title}_\n` +
+        `:file_folder: \`${sessionCwd}\`\n\`${req.sessionId}\`\n\n` +
+        "New turns appear here live. This thread is *two-way*: messages you " +
+        "send here run as live turns in this session and write its transcript.",
+    });
+    const threadTs = parent.ts;
+    if (!threadTs) return { ok: false, error: "Slack did not return a thread timestamp." };
+
+    // One-time replay of recent history, chunked to fit Slack.
+    const replay = await renderMessages({
+      sessionId: req.sessionId,
+      cwd: sessionCwd,
+      limit: req.messages ?? 50,
+    }).catch(() => null);
+    if (replay) {
+      for (const chunk of chunkText(replay)) {
+        await app.client.chat
+          .postMessage({ channel, thread_ts: threadTs, markdown_text: chunk })
+          .catch(() => {});
+      }
+    }
+
+    await sessions.set(channel, threadTs, req.sessionId, sessionCwd);
+    await sessions.setMirrored(channel, threadTs, true);
+    // Mark the parent seen so it isn't reported as a missed message on restart.
+    await sessions.markSeen(channel, threadTs, threadTs).catch(() => {});
+    beginMirror(channel, threadTs, req.sessionId, sessionCwd);
+
+    return { ok: true, url: await permalink(channel, threadTs), threadTs };
+  }
+
+  /** Loopback control server; started by startControl(), closed on shutdown. */
+  let control: Server | undefined;
+
+  function startControl(): void {
+    control = createServer((httpReq, res) => {
+      const reply = (code: number, body: AttachResult | { ok: false; error: string }): void => {
+        res.writeHead(code, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      if (httpReq.method !== "POST" || httpReq.url !== "/attach") {
+        reply(404, { ok: false, error: "POST /attach only" });
+        return;
+      }
+      let raw = "";
+      httpReq.on("data", (c) => {
+        raw += c;
+        if (raw.length > 1_000_000) httpReq.destroy();
+      });
+      httpReq.on("end", () => {
+        let body: AttachRequest;
+        try {
+          body = JSON.parse(raw || "{}") as AttachRequest;
+        } catch {
+          reply(400, { ok: false, error: "invalid JSON body" });
+          return;
+        }
+        if (!body.sessionId) {
+          reply(400, { ok: false, error: "sessionId is required" });
+          return;
+        }
+        attach(body)
+          .then((r) => reply(r.ok ? 200 : 409, r))
+          .catch((e) => reply(500, { ok: false, error: (e as Error).message }));
+      });
+    });
+    // Loopback only: the endpoint creates Slack threads and binds sessions, so
+    // it must not be reachable off-box. A local process is already trusted —
+    // it's the same trust boundary as running the CLI.
+    control.listen(config.controlPort, "127.0.0.1", () => {
+      console.log(`[control] listening on 127.0.0.1:${config.controlPort} (POST /attach)`);
+    });
+  }
+
   /** Threads currently blocked on a human decision. */
   const pendingApprovalThreads = new Set<string>();
 
@@ -284,14 +436,6 @@ export function createApp(config: Config): AgentlineApp {
       cwd: config.cwd,
       overrides: threadOverrides,
       currentSessionId: async () => (await sessions.get(e.channel, threadTs))?.sessionId,
-      startMirror: async (sessionId: string, sessionCwd: string) => {
-        // Binding makes Slack messages resume the session; the tail makes
-        // turns driven from the CLI or desktop app show up here. Together the
-        // thread is a two-way window on one conversation.
-        await sessions.set(e.channel, threadTs, sessionId, sessionCwd);
-        beginMirror(e.channel, threadTs, sessionId, sessionCwd);
-        await sessions.setMirrored(e.channel, threadTs, true);
-      },
       stopMirror: () => {
         const existing = mirrors.get(lockKey);
         if (!existing) return false;
@@ -499,7 +643,8 @@ export function createApp(config: Config): AgentlineApp {
           "`/agentline stop` — stop anything running in this conversation\n\n" +
           "Thread-scoped commands must be sent as a *message inside the thread*, " +
           "because Slack doesn't tell a slash command which thread it was run in:\n" +
-          "`mirror <session-id>` · `model <name>` · `mode <default|plan|acceptEdits>` · `project <path>` · `stop`\n\n" +
+          "`unmirror` · `model <name>` · `mode <default|plan|acceptEdits>` · `project <path>` · `stop`\n\n" +
+          "Attach a session from the CLI with the `attach-slack` skill.\n" +
           "Anything else you type in a thread is sent to the agent as a prompt.",
       });
       return;
@@ -510,14 +655,13 @@ export function createApp(config: Config): AgentlineApp {
         cwd: config.cwd,
         overrides: {},
         currentSessionId: async () => undefined,
-        startMirror: async () => {},
         stopMirror: () => false,
       }).catch((error) => ({ text: `Failed: ${(error as Error).message}` }));
       await respond({ response_type: "ephemeral", text: result?.text ?? "No sessions." });
       return;
     }
 
-    if (["mirror", "unmirror", "model", "mode", "project"].includes(verb)) {
+    if (["unmirror", "model", "mode", "project"].includes(verb)) {
       await respond({
         response_type: "ephemeral",
         text:
@@ -691,9 +835,10 @@ export function createApp(config: Config): AgentlineApp {
     for (const mirror of mirrors.values()) mirror.stop();
     mirrors.clear();
 
+    control?.close();
     await app.stop().catch(() => {});
     console.log("[shutdown] complete");
   }
 
-  return { app, shutdown, catchUp, resumeMirrors };
+  return { app, shutdown, catchUp, resumeMirrors, startControl };
 }

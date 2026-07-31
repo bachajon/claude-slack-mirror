@@ -136,6 +136,29 @@ export class SessionStore {
     await this.#persist();
   }
 
+  /**
+   * The thread currently attached (bound + mirrored) to a session, if any.
+   * The safeguard against a session being mirrored into two threads at once:
+   * attach checks this before creating a new thread.
+   */
+  async findBySession(
+    sessionId: string,
+  ): Promise<{ channel: string; threadTs: string; binding: ThreadBinding } | undefined> {
+    await this.#load();
+    for (const [key, binding] of this.#map) {
+      if (binding.sessionId !== sessionId || !binding.mirrored) continue;
+      const index = key.indexOf(":");
+      return { channel: key.slice(0, index), threadTs: key.slice(index + 1), binding };
+    }
+    return undefined;
+  }
+
+  /** Forget a thread's binding entirely, used when relocating an attach. */
+  async remove(channel: string, threadTs: string): Promise<void> {
+    await this.#load();
+    if (this.#map.delete(SessionStore.key(channel, threadTs))) await this.#persist();
+  }
+
   /** Every known thread, for startup reconciliation. */
   async all(): Promise<{ channel: string; threadTs: string; binding: ThreadBinding }[]> {
     await this.#load();

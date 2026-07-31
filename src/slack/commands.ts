@@ -1,6 +1,5 @@
-import { listSessions, getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
+import { listSessions } from "@anthropic-ai/claude-agent-sdk";
 import { existsSync } from "node:fs";
-import { backfillSummary } from "../session/backfill.js";
 
 /**
  * Text commands.
@@ -23,8 +22,6 @@ export interface ThreadOverrides {
 
 export interface CommandContext {
   cwd: string;
-  /** Start mirroring a session into this thread. */
-  startMirror: (sessionId: string, cwd: string) => Promise<void>;
   /** Stop mirroring; returns false if nothing was running. */
   stopMirror: () => boolean;
   /** Session currently mirrored into this thread, if any. */
@@ -49,8 +46,7 @@ const HELP = `*agentline commands*
 
 \`help\` — this message
 \`sessions\` — list recent Claude sessions in this project
-\`mirror <session-id>\` — stream an existing session into this thread
-\`unmirror\` — stop streaming it
+\`unmirror\` — stop mirroring an attached session in this thread
 \`model <opus|sonnet|haiku|…>\` — set the model for this thread
 \`mode <default|plan|acceptEdits|auto|dontAsk>\` — set the permission mode
 \`project <path>\` — work in a different directory (new threads only)
@@ -104,37 +100,17 @@ export async function handleCommand(
     };
   }
 
-  const mirror = /^mirror\s+([0-9a-f-]{36})$/i.exec(input);
-  if (mirror) {
-    const sessionId = mirror[1]!;
-    // Search every project: the session you want to watch is usually from
-    // somewhere else — a desktop-app conversation, another repo.
-    const info = await getSessionInfo(sessionId);
-    if (!info) {
-      return {
-        text:
-          `No session \`${sessionId}\` found on this machine.\n` +
-          "Run `sessions` to list recent ones for this project.",
-      };
-    }
-
-    const sessionCwd = info.cwd ?? ctx.cwd;
-    await ctx.startMirror(sessionId, sessionCwd);
-    const title = info.customTitle ?? info.summary ?? "untitled";
-    const history = await backfillSummary({ sessionId, cwd: sessionCwd }).catch(() => null);
-
-    return {
-      followUp: history ?? undefined,
-      text:
-        `:eyes: Mirroring \`${sessionId}\`\n_${title}_\n` +
-        `:file_folder: \`${sessionCwd}\`\n\n` +
-        "New turns in that session will appear here as they happen. This is " +
-        "read-only — mirroring can't run anything, and doesn't touch the " +
-        "transcript.",
-    };
-  }
   if (/^mirror\b/i.test(input)) {
-    return { text: "Usage: `mirror <session-id>` — run `sessions` to see ids." };
+    // Attach is initiated from the CLI now, not here: letting the Slack UI
+    // create threads made it trivial to spawn threads bound to nothing. Point
+    // to the skill instead.
+    return {
+      text:
+        "Attaching a session is done from the CLI now, not Slack — run the " +
+        "`attach-slack` skill (or `node scripts/attach.mjs`) in the Claude " +
+        "session you want to mirror. That keeps every thread mapped to a real " +
+        "session. Use `unmirror` here to stop an attached thread.",
+    };
   }
 
   if (/^unmirror$/i.test(input)) {
