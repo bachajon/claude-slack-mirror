@@ -174,6 +174,13 @@ export function createApp(config: Config): AgentlineApp {
         thread_ts: threadTs,
         text: command.text,
       });
+      if (command.followUp) {
+        await client.chat.postMessage({
+          channel: e.channel,
+          thread_ts: threadTs,
+          text: command.followUp,
+        });
+      }
       return;
     }
 

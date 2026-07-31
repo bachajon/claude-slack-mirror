@@ -1,4 +1,5 @@
 import { listSessions, getSessionInfo, forkSession } from "@anthropic-ai/claude-agent-sdk";
+import { backfillSummary } from "../session/backfill.js";
 
 /**
  * Text commands.
@@ -29,6 +30,8 @@ export interface CommandContext {
 export interface CommandResult {
   /** Message to post back, if the command answers directly. */
   text?: string;
+  /** Follow-up message posted after `text` (used to show session history). */
+  followUp?: string;
   /**
    * Prompt to run against the agent instead of replying. Used by commands
    * that are really instructions to Claude Code itself (`/compact`), which
@@ -122,7 +125,12 @@ export async function handleCommand(
 
     if (inPlace) {
       await ctx.attach(sessionId, sessionCwd);
+      const inPlaceHistory = await backfillSummary({
+        sessionId,
+        cwd: sessionCwd,
+      }).catch(() => null);
       return {
+        followUp: inPlaceHistory ?? undefined,
         text:
           `Attached *in place* to \`${sessionId}\`\n_${title}_${elsewhere}\n\n` +
           ":warning: This thread now writes to that transcript directly. If any " +
@@ -141,7 +149,14 @@ export async function handleCommand(
       title: `${title} (slack)`,
     });
     await ctx.attach(fork.sessionId, sessionCwd);
+    // Show where the session left off, so the thread has context without
+    // anyone having to remember what the conversation was about.
+    const history = await backfillSummary({
+      sessionId,
+      cwd: sessionCwd,
+    }).catch(() => null);
     return {
+      followUp: history ?? undefined,
       text:
         `Branched \`${sessionId}\`\n_${title}_${elsewhere}\n\n` +
         `This thread continues as \`${fork.sessionId}\` with the full history ` +

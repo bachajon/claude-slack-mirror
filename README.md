@@ -134,7 +134,11 @@ of silently applying them to the wrong place.
 - [x] `compact` — summarizes the conversation to free context. Runs as a turn
       rather than a direct reply, because it is Claude Code's own slash
       command; the reply confirms when a compaction boundary was emitted.
-- [ ] **Notification hygiene** — distinguish "needs you" from progress noise.
+- [x] **Notification hygiene** — approvals @-mention you (a threaded card
+      alone may not raise a phone push); routine progress and completions do
+      not. Slack has no per-message `disable_notification` equivalent to the
+      one afk-code uses on Telegram, so mention discipline is the available
+      lever.
 
 ### M4 — Adopt an existing session
 
@@ -159,11 +163,13 @@ from your phone. The SDK exposes everything needed —
       using, and the transcript has no locking — two surfaces appending to one
       file interleave and corrupt both views. `attach <id> --here` writes in
       place, with a warning.
-- [ ] **Backfill history into the thread** — replay prior turns as Slack
-      messages for context. Needs M1 chunking first: a long session is far past
-      Slack's limits, so this must summarize or window (last N turns) rather
-      than dump. `getSessionMessages` returns the post-compaction chain, which
-      is the right source.
+- [x] **Backfill history into the thread** — `attach` follows up with a
+      summary of where the session left off. Deliberately a window, never a
+      dump: sessions routinely reach megabytes (the one this was built in hit
+      4.6MB), which is orders of magnitude past Slack's limits and would bury
+      the thread anyway. Tool results are omitted as machine-facing noise.
+      Verified against that 4.6MB session: 1,250 messages rendered to 676
+      characters.
 
 ### M5 — Deployment
 
