@@ -124,6 +124,11 @@ export function createApp(config: Config): AgentlineApp {
     const threadTs = e.thread_ts ?? e.ts;
     const lockKey = SessionStore.key(e.channel, threadTs);
 
+    // Mark before routing, so commands and interrupts advance the marker too.
+    // Otherwise `help`/`sessions`/`stop` leave it behind and those messages get
+    // re-reported as missed on the next restart.
+    await sessions.markSeen(e.channel, threadTs, e.ts).catch(() => {});
+
     // Interrupt is handled BEFORE the turn lock. A running turn holds that
     // lock for its whole duration, so a queued "stop" would only be read
     // after the thing it was meant to stop had already finished.
@@ -171,7 +176,6 @@ export function createApp(config: Config): AgentlineApp {
     }
 
     console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
-    await sessions.markSeen(e.channel, threadTs, e.ts).catch(() => {});
 
     await withThreadLock(lockKey, async () => {
       await client.assistant.threads.setStatus({
@@ -418,10 +422,15 @@ export function createApp(config: Config): AgentlineApp {
           limit: 50,
         });
 
+        const since = Number(binding.lastSeenTs);
         const missed = (history.messages ?? []).filter((m) => {
           const msg = m as { bot_id?: string; subtype?: string; ts?: string; user?: string };
-          if (msg.bot_id || msg.subtype) return false;
-          if (!msg.ts || msg.ts === binding.lastSeenTs) return false;
+          if (msg.bot_id || msg.subtype || !msg.ts) return false;
+          // `conversations.replies` returns the thread parent regardless of the
+          // `oldest` filter, so exclude it explicitly rather than trusting the
+          // server-side window.
+          if (msg.ts === threadTs) return false;
+          if (!(Number(msg.ts) > since)) return false;
           // Only count messages from someone allowed to drive the agent.
           return Boolean(msg.user && config.allowedUsers.has(msg.user.toUpperCase()));
         });
@@ -440,9 +449,13 @@ export function createApp(config: Config): AgentlineApp {
             `${preview}\n\n` +
             "They were *not* run — resend anything you still want done.",
         });
-        // Don't re-report the same gap on the next restart.
-        const newest = missed[missed.length - 1] as { ts?: string };
-        if (newest?.ts) await sessions.markSeen(channel, threadTs, newest.ts);
+        // Don't re-report the same gap on the next restart. markSeen is
+        // monotonic, so this can never walk the marker backwards.
+        const newest = missed
+          .map((m) => (m as { ts?: string }).ts)
+          .filter((ts): ts is string => Boolean(ts))
+          .reduce((a, b) => (Number(b) > Number(a) ? b : a));
+        await sessions.markSeen(channel, threadTs, newest);
       } catch (error) {
         console.log(`[catchup] failed for ${channel}:${threadTs}: ${(error as Error).message}`);
       }
