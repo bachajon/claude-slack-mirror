@@ -1,8 +1,9 @@
 import bolt from "@slack/bolt";
 import { getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import { createServer, type Server } from "node:http";
-import { readFile, stat } from "node:fs/promises";
-import { basename } from "node:path";
+import { readFile, stat, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { tmpdir } from "node:os";
 import type { Config } from "../config.js";
 import { ApprovalRegistry } from "../approval/registry.js";
 import { SessionStore } from "../session/store.js";
@@ -67,6 +68,60 @@ function cardDetail(input: unknown): string | undefined {
   return undefined;
 }
 
+/** The fields of a Slack file object we actually read. */
+interface SlackFile {
+  id: string;
+  name?: string;
+  size?: number;
+  url_private?: string;
+  url_private_download?: string;
+}
+
+/**
+ * Download a message's attachments to a fresh temp dir so the agent can Read
+ * them (its Read tool handles images and text alike). Slack files sit behind
+ * url_private and need the bot token; without the `files:read` scope Slack
+ * serves an HTML sign-in page instead of the bytes, which we detect as a scope
+ * error rather than writing junk to disk.
+ */
+async function downloadAttachments(
+  files: SlackFile[],
+  token: string,
+): Promise<{ dir: string; paths: string[]; skipped: string[]; scopeError: boolean }> {
+  const dir = await mkdtemp(join(tmpdir(), "csm-attach-"));
+  const paths: string[] = [];
+  const skipped: string[] = [];
+  let scopeError = false;
+  for (const f of files.slice(0, MAX_UPLOADS)) {
+    const label = f.name ?? f.id;
+    if (f.size && f.size > MAX_UPLOAD_BYTES) {
+      skipped.push(`${label} (too large)`);
+      continue;
+    }
+    const url = f.url_private_download ?? f.url_private;
+    if (!url) {
+      skipped.push(label);
+      continue;
+    }
+    try {
+      const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+      // A bot missing files:read gets a 200 HTML sign-in page, not the file.
+      if (!res.ok || res.headers.get("content-type")?.includes("text/html")) {
+        scopeError = true;
+        skipped.push(label);
+        continue;
+      }
+      const safe = basename(label).replace(/[^\w.-]/g, "_") || f.id;
+      const path = join(dir, safe);
+      await writeFile(path, Buffer.from(await res.arrayBuffer()));
+      paths.push(path);
+    } catch {
+      skipped.push(label);
+    }
+  }
+  return { dir, paths, skipped, scopeError };
+}
+
 export function createApp(config: Config): SlackMirrorApp {
   const app = new App({
     token: config.slackBotToken,
@@ -96,6 +151,8 @@ export function createApp(config: Config): SlackMirrorApp {
   let shuttingDown = false;
   /** Only nag about the upload scope once per process. */
   let warnedMissingUploadScope = false;
+  /** Same, for the download (files:read) scope. */
+  let warnedMissingDownloadScope = false;
 
   /** Live transcript tails, keyed by thread. */
   const mirrors = new Map<string, SessionMirror>();
@@ -359,8 +416,11 @@ export function createApp(config: Config): SlackMirrorApp {
       console.log(`[skip] channel_type=${event.channel_type} (want "im")`);
       return;
     }
-    if ((event as { subtype?: string }).subtype) {
-      console.log(`[skip] subtype=${(event as { subtype?: string }).subtype}`);
+    // Let file uploads through — they arrive as the file_share subtype — but
+    // still skip every other subtype (edits, joins, bot echoes).
+    const subtype = (event as { subtype?: string }).subtype;
+    if (subtype && subtype !== "file_share") {
+      console.log(`[skip] subtype=${subtype}`);
       return;
     }
     const e = event as {
@@ -370,9 +430,13 @@ export function createApp(config: Config): SlackMirrorApp {
       ts: string;
       thread_ts?: string;
       bot_id?: string;
+      files?: SlackFile[];
     };
-    if (e.bot_id || !e.text) {
-      console.log(`[skip] bot_id=${e.bot_id ?? "-"} hasText=${Boolean(e.text)}`);
+    const files = Array.isArray(e.files) ? e.files : [];
+    if (e.bot_id || (!e.text && files.length === 0)) {
+      console.log(
+        `[skip] bot_id=${e.bot_id ?? "-"} hasText=${Boolean(e.text)} files=${files.length}`,
+      );
       return;
     }
 
@@ -407,7 +471,7 @@ export function createApp(config: Config): SlackMirrorApp {
     // Interrupt is handled BEFORE the turn lock. A running turn holds that
     // lock for its whole duration, so a queued "stop" would only be read
     // after the thing it was meant to stop had already finished.
-    if (STOP_PATTERN.test(e.text)) {
+    if (STOP_PATTERN.test(e.text ?? "")) {
       const active = activeTurns.get(lockKey);
       console.log(`[stop] requested; active=${Boolean(active)}`);
       if (active) {
@@ -432,25 +496,30 @@ export function createApp(config: Config): SlackMirrorApp {
     // and never reach the agent.
     const threadOverrides = overrides.get(lockKey) ?? {};
     overrides.set(lockKey, threadOverrides);
-    const command = await handleCommand(e.text, {
-      cwd: config.cwd,
-      overrides: threadOverrides,
-      currentSessionId: async () => (await sessions.get(e.channel, threadTs))?.sessionId,
-      stopMirror: () => {
-        const existing = mirrors.get(lockKey);
-        if (!existing) return false;
-        existing.stop();
-        mirrors.delete(lockKey);
-        void sessions.setMirrored(e.channel, threadTs, false);
-        console.log(`[mirror] stopped for ${lockKey}`);
-        return true;
-      },
-    }).catch(
-      (error): CommandResult => ({ text: `Command failed: ${(error as Error).message}` }),
-    );
+    // A message carrying files is always a turn (with the attachments), never a
+    // command — else a caption like "help" would swallow the upload.
+    const command =
+      files.length > 0
+        ? null
+        : await handleCommand(e.text ?? "", {
+            cwd: config.cwd,
+            overrides: threadOverrides,
+            currentSessionId: async () => (await sessions.get(e.channel, threadTs))?.sessionId,
+            stopMirror: () => {
+              const existing = mirrors.get(lockKey);
+              if (!existing) return false;
+              existing.stop();
+              mirrors.delete(lockKey);
+              void sessions.setMirrored(e.channel, threadTs, false);
+              console.log(`[mirror] stopped for ${lockKey}`);
+              return true;
+            },
+          }).catch(
+            (error): CommandResult => ({ text: `Command failed: ${(error as Error).message}` }),
+          );
 
     if (command?.text) {
-      console.log(`[cmd] ${e.text.split(/\s+/)[0]}`);
+      console.log(`[cmd] ${(e.text ?? "").split(/\s+/)[0]}`);
       await client.chat.postMessage({
         channel: e.channel,
         thread_ts: threadTs,
@@ -461,7 +530,46 @@ export function createApp(config: Config): SlackMirrorApp {
 
     // Some commands are instructions to Claude Code itself and have to run as
     // a turn; substitute the prompt and fall through.
-    const prompt = command?.prompt ?? e.text;
+    let prompt = command?.prompt ?? e.text ?? "";
+
+    // Pull down any attachments and point the agent at their local paths.
+    let attachmentDir: string | undefined;
+    if (files.length > 0) {
+      const dl = await downloadAttachments(files, config.slackBotToken);
+      attachmentDir = dl.dir;
+      if (dl.scopeError && !warnedMissingDownloadScope) {
+        warnedMissingDownloadScope = true;
+        await client.chat
+          .postMessage({
+            channel: e.channel,
+            thread_ts: threadTs,
+            text:
+              "I can't download your attachment(s) without the `files:read` scope. " +
+              "Add it in the app manifest and reinstall to send me files.",
+          })
+          .catch(() => {});
+      }
+      if (dl.paths.length > 0) {
+        const list = dl.paths.map((p) => `- ${p}`).join("\n");
+        prompt =
+          `${e.text?.trim() || "Take a look at the attached file(s)."}\n\n` +
+          `[The user attached ${dl.paths.length} file(s). Read them from these local paths:]\n${list}`;
+      } else {
+        // Nothing usable arrived; don't run an empty turn. The scope case was
+        // already reported above.
+        if (!dl.scopeError) {
+          await client.chat
+            .postMessage({
+              channel: e.channel,
+              thread_ts: threadTs,
+              text: `I couldn't read the attachment(s): ${dl.skipped.join(", ") || "unknown error"}.`,
+            })
+            .catch(() => {});
+        }
+        await rm(dl.dir, { recursive: true, force: true }).catch(() => {});
+        return;
+      }
+    }
 
     console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
 
@@ -582,6 +690,7 @@ export function createApp(config: Config): SlackMirrorApp {
       } finally {
         activeTurns.delete(lockKey);
         pendingApprovalThreads.delete(lockKey);
+        if (attachmentDir) await rm(attachmentDir, { recursive: true, force: true }).catch(() => {});
         await client.assistant.threads
           .setStatus({ channel_id: e.channel, thread_ts: threadTs, status: "" })
           .catch(() => {});
