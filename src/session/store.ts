@@ -20,6 +20,14 @@ export interface ThreadBinding {
    * the wrong place and silently starts a fresh session.
    */
   cwd: string;
+  /**
+   * Slack ts of the last message this thread actually processed. Used on
+   * startup to detect messages that arrived while the service was down —
+   * Slack does not document any delivery guarantee for a disconnected Socket
+   * Mode app, so we reconcile against conversation history rather than
+   * assume events were queued.
+   */
+  lastSeenTs?: string;
 }
 
 export class SessionStore {
@@ -76,7 +84,28 @@ export class SessionStore {
     cwd: string,
   ): Promise<void> {
     await this.#load();
-    this.#map.set(SessionStore.key(channel, threadTs), { sessionId, cwd });
+    const key = SessionStore.key(channel, threadTs);
+    const previous = this.#map.get(key);
+    this.#map.set(key, { ...previous, sessionId, cwd });
     await this.#persist();
+  }
+
+  /** Record the last handled message, for offline catch-up on restart. */
+  async markSeen(channel: string, threadTs: string, ts: string): Promise<void> {
+    await this.#load();
+    const key = SessionStore.key(channel, threadTs);
+    const previous = this.#map.get(key);
+    if (!previous) return;
+    this.#map.set(key, { ...previous, lastSeenTs: ts });
+    await this.#persist();
+  }
+
+  /** Every known thread, for startup reconciliation. */
+  async all(): Promise<{ channel: string; threadTs: string; binding: ThreadBinding }[]> {
+    await this.#load();
+    return [...this.#map.entries()].map(([key, binding]) => {
+      const index = key.indexOf(":");
+      return { channel: key.slice(0, index), threadTs: key.slice(index + 1), binding };
+    });
   }
 }

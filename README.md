@@ -178,8 +178,15 @@ from your phone. The SDK exposes everything needed —
       (OpenClaw: `doctor.ts`)
 - [ ] **Read-only mirror mode** — tail an existing session into Slack with *no*
       credentials at all. Much lower-risk posture, and matches the repo name.
-- [ ] **Reconnect handling** — Socket Mode drops; in-flight approvals should
-      survive or fail closed visibly.
+- [x] **Offline catch-up.** Slack documents no delivery guarantee for a
+      disconnected Socket Mode app, so on startup every known thread is
+      reconciled against `conversations.replies` and any messages that arrived
+      while the service was down are reported. They are deliberately *not*
+      executed — silently running instructions queued at an unknown earlier
+      time, with shell access, after the repo may have changed, is not a safe
+      default. Verified by rewinding a thread marker and restarting.
+- [ ] **In-flight approvals across a restart** — currently denied on shutdown
+      (fails closed); could be re-offered instead.
 - [ ] `app_context_changed` handling for context-aware replies.
 
 ### Done

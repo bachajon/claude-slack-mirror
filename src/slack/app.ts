@@ -14,6 +14,8 @@ const DEBUG = process.env.AGENTLINE_DEBUG === "1";
 
 export interface AgentlineApp {
   app: InstanceType<typeof App>;
+  /** Report messages that arrived while the service was down. */
+  catchUp: () => Promise<void>;
   /**
    * Stop cleanly: refuse new turns, abort in-flight ones, deny anything
    * waiting on a human, and close the Slack connection. Without this a
@@ -166,6 +168,7 @@ export function createApp(config: Config): AgentlineApp {
     }
 
     console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
+    await sessions.markSeen(e.channel, threadTs, e.ts).catch(() => {});
 
     await withThreadLock(lockKey, async () => {
       await client.assistant.threads.setStatus({
@@ -297,6 +300,64 @@ export function createApp(config: Config): AgentlineApp {
   // Suppress unused-import lint for the prefix re-export (used by tooling/tests).
   void APPROVAL_VALUE_PREFIX;
 
+  /**
+   * Report messages that arrived while the service was down.
+   *
+   * Slack documents no delivery guarantee for a disconnected Socket Mode app,
+   * so rather than trusting that events were queued we reconcile against the
+   * conversation history for every thread we know about.
+   *
+   * Missed messages are reported, never executed. Silently running
+   * instructions queued at an unknown earlier time — with shell access, after
+   * the state of the repo may have changed — is not a safe default; the user
+   * can resend if they still want it.
+   */
+  async function catchUp(): Promise<void> {
+    const threads = await sessions.all().catch(() => []);
+    if (threads.length === 0) return;
+
+    for (const { channel, threadTs, binding } of threads) {
+      if (!binding.lastSeenTs) continue;
+      try {
+        const history = await app.client.conversations.replies({
+          channel,
+          ts: threadTs,
+          oldest: binding.lastSeenTs,
+          inclusive: false,
+          limit: 50,
+        });
+
+        const missed = (history.messages ?? []).filter((m) => {
+          const msg = m as { bot_id?: string; subtype?: string; ts?: string; user?: string };
+          if (msg.bot_id || msg.subtype) return false;
+          if (!msg.ts || msg.ts === binding.lastSeenTs) return false;
+          // Only count messages from someone allowed to drive the agent.
+          return Boolean(msg.user && config.allowedUsers.has(msg.user.toUpperCase()));
+        });
+        if (missed.length === 0) continue;
+
+        console.log(`[catchup] ${missed.length} missed message(s) in ${channel}:${threadTs}`);
+        const preview = missed
+          .slice(-3)
+          .map((m) => `> ${String((m as { text?: string }).text ?? "").slice(0, 120)}`)
+          .join("\n");
+        await app.client.chat.postMessage({
+          channel,
+          thread_ts: threadTs,
+          text:
+            `:arrows_counterclockwise: I was offline and missed ${missed.length} message(s) here:\n` +
+            `${preview}\n\n` +
+            "They were *not* run — resend anything you still want done.",
+        });
+        // Don't re-report the same gap on the next restart.
+        const newest = missed[missed.length - 1] as { ts?: string };
+        if (newest?.ts) await sessions.markSeen(channel, threadTs, newest.ts);
+      } catch (error) {
+        console.log(`[catchup] failed for ${channel}:${threadTs}: ${(error as Error).message}`);
+      }
+    }
+  }
+
   async function shutdown(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
@@ -317,5 +378,5 @@ export function createApp(config: Config): AgentlineApp {
     console.log("[shutdown] complete");
   }
 
-  return { app, shutdown };
+  return { app, shutdown, catchUp };
 }
