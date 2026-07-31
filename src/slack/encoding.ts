@@ -1,0 +1,58 @@
+import type { ApprovalDecision } from "../approval/registry.js";
+
+/**
+ * Namespaced prefix so we can cheaply tell our button payloads apart from any
+ * other app's, and version them independently. Same shape OpenClaw uses
+ * (`openclaw:approval:v1:`).
+ */
+export const APPROVAL_VALUE_PREFIX = "agentline:approval:v1:";
+
+/** Slack rejects button `value` payloads longer than this. */
+export const SLACK_BUTTON_VALUE_MAX = 2000;
+
+export interface ApprovalPayload {
+  approvalId: string;
+  decision: ApprovalDecision;
+}
+
+function isApprovalDecision(value: unknown): value is ApprovalDecision {
+  return value === "allow-once" || value === "allow-always" || value === "deny";
+}
+
+export function encodeApprovalValue(payload: ApprovalPayload): string {
+  const encoded = `${APPROVAL_VALUE_PREFIX}${JSON.stringify(payload)}`;
+  if (encoded.length > SLACK_BUTTON_VALUE_MAX) {
+    // Our payload is a uuid plus a short enum, so this should be unreachable.
+    // If a future field makes it reachable, fail loudly rather than shipping a
+    // value Slack will silently reject at render time.
+    throw new Error(
+      `Approval payload exceeds Slack's ${SLACK_BUTTON_VALUE_MAX}-char button value limit`,
+    );
+  }
+  return encoded;
+}
+
+/**
+ * Fail-closed decode: anything unexpected returns null rather than a partial
+ * object. A malformed payload must never be interpreted as an approval.
+ */
+export function decodeApprovalValue(value: unknown): ApprovalPayload | null {
+  if (typeof value !== "string" || !value.startsWith(APPROVAL_VALUE_PREFIX)) {
+    return null;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value.slice(APPROVAL_VALUE_PREFIX.length));
+  } catch {
+    return null;
+  }
+
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const { approvalId, decision } = parsed as Record<string, unknown>;
+
+  if (typeof approvalId !== "string" || approvalId.length === 0) return null;
+  if (!isApprovalDecision(decision)) return null;
+
+  return { approvalId, decision };
+}

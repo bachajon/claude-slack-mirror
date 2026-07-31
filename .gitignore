@@ -1,0 +1,11 @@
+node_modules/
+dist/
+*.log
+
+# Local state: thread -> session mappings
+.agentline/
+
+# Secrets — never commit bot tokens
+.env
+.env.*
+!.env.example

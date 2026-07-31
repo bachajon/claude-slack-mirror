@@ -1,0 +1,145 @@
+import bolt from "@slack/bolt";
+import type { Config } from "../config.js";
+import { ApprovalRegistry } from "../approval/registry.js";
+import { SessionStore } from "../session/store.js";
+import { runTurn } from "../session/runner.js";
+import { Timeline } from "./timeline.js";
+import { decodeApprovalValue, APPROVAL_VALUE_PREFIX } from "./encoding.js";
+import { APPROVAL_ACTION_ID, resolvedApprovalBlocks } from "./blocks.js";
+
+const { App } = bolt;
+
+export function createApp(config: Config): InstanceType<typeof App> {
+  const app = new App({
+    token: config.slackBotToken,
+    appToken: config.slackAppToken,
+    socketMode: true,
+  });
+
+  const approvals = new ApprovalRegistry(config.approvalTimeoutMs);
+  const sessions = new SessionStore(config.stateDir);
+
+  // Serialize turns per thread so a rapid second message can't race the first
+  // into the same session (Claude's transcript is single-writer).
+  const threadLocks = new Map<string, Promise<unknown>>();
+
+  async function withThreadLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prior = threadLocks.get(key) ?? Promise.resolve();
+    const next = prior.catch(() => {}).then(fn);
+    threadLocks.set(key, next);
+    try {
+      return await next;
+    } finally {
+      if (threadLocks.get(key) === next) threadLocks.delete(key);
+    }
+  }
+
+  // A user message in the app's Messages tab (DM) is one agent turn.
+  app.event("message", async ({ event, client }) => {
+    // Only handle plain user DMs; ignore edits, bot echoes, joins, etc.
+    if (event.channel_type !== "im") return;
+    if ((event as { subtype?: string }).subtype) return;
+    const e = event as {
+      channel: string;
+      user?: string;
+      text?: string;
+      ts: string;
+      thread_ts?: string;
+      bot_id?: string;
+    };
+    if (e.bot_id || !e.text) return;
+
+    // Slack agent DMs thread off the first message; fall back to its ts.
+    const threadTs = e.thread_ts ?? e.ts;
+    const lockKey = SessionStore.key(e.channel, threadTs);
+
+    await withThreadLock(lockKey, async () => {
+      await client.assistant.threads.setStatus({
+        channel_id: e.channel,
+        thread_ts: threadTs,
+        status: "is thinking…",
+      });
+
+      const timeline = new Timeline(client, e.channel, threadTs);
+      const resumeSessionId = await sessions.get(e.channel, threadTs);
+
+      const postApproval = async (blocks: Parameters<typeof timeline.blocks>[0]) => {
+        // Per Slack docs, interactive blocks belong on chat.stopStream, not
+        // mid-append. Close the timeline with the approval card, then a fresh
+        // timeline opens on the next append after the decision resolves.
+        if (timeline.isOpen) {
+          await timeline.stop({ blocks });
+        } else {
+          await client.chat.postMessage({
+            channel: e.channel,
+            thread_ts: threadTs,
+            text: "Approval required",
+            blocks: blocks as never,
+          });
+        }
+      };
+
+      try {
+        const result = await runTurn(
+          { cwd: config.cwd, approvals, postApproval },
+          timeline,
+          { prompt: e.text!, resumeSessionId },
+        );
+
+        if (result.sessionId) {
+          await sessions.set(e.channel, threadTs, result.sessionId);
+        }
+        await timeline.stop(
+          result.finalText ? undefined : { markdown: "_(done)_" },
+        );
+      } catch (error) {
+        approvals.denyAll(resumeSessionId ?? "pending");
+        await timeline.stop({
+          markdown: `:warning: Error: ${(error as Error).message}`,
+        });
+      } finally {
+        await client.assistant.threads
+          .setStatus({ channel_id: e.channel, thread_ts: threadTs, status: "" })
+          .catch(() => {});
+      }
+    });
+  });
+
+  // Single handler for all three approval buttons; the decision is in `value`.
+  app.action(
+    { block_id: new RegExp(`^${APPROVAL_ACTION_ID}:`) },
+    async ({ ack, body, action, client, respond }) => {
+      await ack();
+      const value = (action as { value?: string }).value;
+      const payload = decodeApprovalValue(value);
+      if (!payload) return; // fail closed on anything malformed
+
+      const request = approvals.resolve(payload.approvalId, payload.decision);
+      if (!request) {
+        // Already resolved or expired — leave a note, don't reopen the gate.
+        await respond({
+          replace_original: false,
+          response_type: "ephemeral",
+          text: "That approval already expired or was handled.",
+        });
+        return;
+      }
+
+      const userId = (body as { user?: { id?: string } }).user?.id;
+      const message = (body as { message?: { ts?: string }; channel?: { id?: string } });
+      if (message.channel?.id && message.message?.ts) {
+        await client.chat.update({
+          channel: message.channel.id,
+          ts: message.message.ts,
+          text: `Approval ${payload.decision}`,
+          blocks: resolvedApprovalBlocks(request, payload.decision, userId) as never,
+        });
+      }
+    },
+  );
+
+  // Suppress unused-import lint for the prefix re-export (used by tooling/tests).
+  void APPROVAL_VALUE_PREFIX;
+
+  return app;
+}

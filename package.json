@@ -1,0 +1,37 @@
+{
+  "name": "agentline",
+  "version": "0.1.0",
+  "description": "Drive local Claude agent sessions from Slack agent timelines. Works with any inference backend, including Amazon Bedrock and Google Vertex AI.",
+  "type": "module",
+  "bin": {
+    "agentline": "./dist/index.js"
+  },
+  "main": "./dist/index.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "slack",
+    "claude",
+    "agent",
+    "bedrock",
+    "vertex",
+    "coding-agent"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.220",
+    "@slack/bolt": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.2",
+    "tsx": "^4.23.1",
+    "typescript": "^7.0.2"
+  }
+}
