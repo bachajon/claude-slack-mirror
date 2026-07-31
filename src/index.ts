@@ -1,6 +1,17 @@
 #!/usr/bin/env node
+import { loadEnvFile } from "node:process";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { loadConfig } from "./config.js";
 import { createApp } from "./slack/app.js";
+
+// Load .env from the current working directory if present. Real environment
+// variables already set take precedence, so this is safe in deployments that
+// inject config directly.
+const envPath = resolve(process.cwd(), ".env");
+if (existsSync(envPath)) {
+  loadEnvFile(envPath);
+}
 
 async function main(): Promise<void> {
   const config = loadConfig();

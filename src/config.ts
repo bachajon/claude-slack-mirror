@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
+import { existsSync } from "node:fs";
 
 export interface Config {
   slackBotToken: string;
@@ -15,7 +16,7 @@ export interface Config {
 }
 
 function required(name: string): string {
-  const value = process.env[name];
+  const value = clean(process.env[name]);
   if (!value) {
     throw new Error(
       `Missing required environment variable ${name}. See .env.example.`,
@@ -24,16 +25,52 @@ function required(name: string): string {
   return value;
 }
 
+/**
+ * Strip surrounding quotes and whitespace. Copy-pasting tokens out of the
+ * Slack UI into a .env commonly brings quotes along, which would otherwise
+ * surface as an opaque `invalid_auth` from Slack.
+ */
+function clean(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  return value.trim().replace(/^["'](.*)["']$/s, "$1").trim();
+}
+
 function expandHome(p: string): string {
-  return p.startsWith("~") ? resolve(homedir(), p.slice(1).replace(/^\//, "")) : resolve(p);
+  if (p === "~") return homedir();
+  return p.startsWith("~/") ? resolve(homedir(), p.slice(2)) : resolve(p);
+}
+
+function expectPrefix(name: string, value: string, prefix: string): string {
+  if (!value.startsWith(prefix)) {
+    throw new Error(
+      `${name} should start with "${prefix}" but starts with "${value.slice(0, 5)}…". ` +
+        `Check for stray quotes, or that you copied the right token.`,
+    );
+  }
+  return value;
 }
 
 export function loadConfig(): Config {
+  const cwd = expandHome(clean(process.env.AGENTLINE_CWD) ?? process.cwd());
+  if (!existsSync(cwd)) {
+    throw new Error(`AGENTLINE_CWD does not exist: ${cwd}`);
+  }
+
   return {
-    slackBotToken: required("SLACK_BOT_TOKEN"),
-    slackAppToken: required("SLACK_APP_TOKEN"),
-    cwd: expandHome(process.env.AGENTLINE_CWD ?? process.cwd()),
-    approvalTimeoutMs: Number(process.env.AGENTLINE_APPROVAL_TIMEOUT_MS ?? 300_000),
-    stateDir: expandHome(process.env.AGENTLINE_STATE_DIR ?? "~/.agentline"),
+    slackBotToken: expectPrefix(
+      "SLACK_BOT_TOKEN",
+      required("SLACK_BOT_TOKEN"),
+      "xoxb-",
+    ),
+    slackAppToken: expectPrefix(
+      "SLACK_APP_TOKEN",
+      required("SLACK_APP_TOKEN"),
+      "xapp-",
+    ),
+    cwd,
+    approvalTimeoutMs: Number(
+      clean(process.env.AGENTLINE_APPROVAL_TIMEOUT_MS) ?? 300_000,
+    ),
+    stateDir: expandHome(clean(process.env.AGENTLINE_STATE_DIR) ?? "~/.agentline"),
   };
 }
