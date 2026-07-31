@@ -112,11 +112,25 @@ export function createApp(config: Config): InstanceType<typeof App> {
           { prompt: e.text!, resumeSessionId },
         );
 
+        const isNewSession = Boolean(result.sessionId) && !resumeSessionId;
         if (result.sessionId) {
           await sessions.set(e.channel, threadTs, result.sessionId);
         }
+
+        // On the first turn of a thread, surface the exact resume command.
+        // Sessions are keyed by working directory, so `claude --resume <id>`
+        // only finds this transcript when run from the agent's cwd — running
+        // it from anywhere else reports "No conversation found".
+        const footer = isNewSession
+          ? `\n\n_Resume locally:_ \`cd ${config.cwd} && claude --resume ${result.sessionId}\``
+          : undefined;
+
         await timeline.stop(
-          result.finalText ? undefined : { markdown: "_(done)_" },
+          footer
+            ? { markdown: footer }
+            : result.finalText
+              ? undefined
+              : { markdown: "_(done)_" },
         );
       } catch (error) {
         approvals.denyAll(resumeSessionId ?? "pending");
