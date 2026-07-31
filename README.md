@@ -84,8 +84,8 @@ command set doesn't port directly — the capabilities do, via SDK options).
       retry on rate limits (honoring `Retry-After`) and transient 5xx, while
       failing fast on malformed requests that would fail identically on retry.
 - [x] **Truncate oversized tool output** in task-card details.
-- [ ] **Markdown fallback** — degrade to plain text rather than failing when
-      the model emits markup Slack won't parse. (OpenClaw: `blocks-fallback.ts`)
+- [x] **Markdown fallback** — a markup-related rejection is retried once with
+      formatting stripped, so an answer degrades instead of vanishing.
 
 ### M2 — Control (needed to run it unattended)
 
@@ -186,9 +186,11 @@ from your phone. The SDK exposes everything needed —
 
 - [ ] **Image and file output** — charts, screenshots, generated artifacts are
       invisible today. (afk-code extracts images and uploads with a path caption)
-- [ ] **`doctor` command** validating config, scopes, and auth before first run.
-      We lost real time to a missing `im:history` scope that this would catch.
-      (OpenClaw: `doctor.ts`)
+- [x] **`doctor`** (`npm run doctor`) validates config, credentials, Slack
+      scopes, and the session store before first run. Every failure hit during
+      development was a config problem that surfaced late and confusingly — a
+      missing `im:history` scope as total silence, an unauthenticated agent as
+      a hang, an inherited proxy as ConnectionRefused. All checkable in seconds.
 - [ ] **Read-only mirror mode** — tail an existing session into Slack with *no*
       credentials at all. Much lower-risk posture, and matches the repo name.
 - [x] **Offline catch-up.** Slack documents no delivery guarantee for a
@@ -223,6 +225,8 @@ Two smoke scripts cover the layers independently, so neither needs a human in
 the loop:
 
 ```bash
+npm run doctor                                # config/scopes/auth pre-flight
+npm test                                      # offline unit tests
 npx tsx scripts/smoke-slack.ts <channel-id>   # Slack rendering, no agent
 npx tsx scripts/smoke-agent.ts                # agent + gate + resume, no Slack
 ```
