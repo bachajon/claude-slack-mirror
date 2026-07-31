@@ -6,6 +6,7 @@ import { runTurn } from "../session/runner.js";
 import { Timeline } from "./timeline.js";
 import { decodeApprovalValue, APPROVAL_VALUE_PREFIX } from "./encoding.js";
 import { APPROVAL_ACTION_ID, resolvedApprovalBlocks } from "./blocks.js";
+import { handleCommand, type ThreadOverrides } from "./commands.js";
 
 const { App, LogLevel } = bolt;
 
@@ -49,6 +50,9 @@ export function createApp(config: Config): AgentlineApp {
   /** In-flight turns, so a later message can abort one. */
   const activeTurns = new Map<string, { close: () => void }>();
   let shuttingDown = false;
+
+  /** Per-thread model / permission-mode overrides set via commands. */
+  const overrides = new Map<string, ThreadOverrides>();
 
   /** Words that mean "stop", checked before the turn lock is taken. */
   const STOP_PATTERN = /^\s*(stop|interrupt|cancel|abort|halt)\s*!*\s*$/i;
@@ -139,6 +143,27 @@ export function createApp(config: Config): AgentlineApp {
       return;
     }
 
+    // Text commands (help/sessions/attach/model/mode) are answered directly
+    // and never reach the agent.
+    const threadOverrides = overrides.get(lockKey) ?? {};
+    overrides.set(lockKey, threadOverrides);
+    const command = await handleCommand(e.text, {
+      cwd: config.cwd,
+      overrides: threadOverrides,
+      currentSessionId: () => sessions.get(e.channel, threadTs),
+      attach: (sessionId) => sessions.set(e.channel, threadTs, sessionId),
+    }).catch((error) => ({ text: `Command failed: ${(error as Error).message}` }));
+
+    if (command) {
+      console.log(`[cmd] ${e.text.split(/\s+/)[0]}`);
+      await client.chat.postMessage({
+        channel: e.channel,
+        thread_ts: threadTs,
+        text: command.text,
+      });
+      return;
+    }
+
     console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
 
     await withThreadLock(lockKey, async () => {
@@ -176,6 +201,8 @@ export function createApp(config: Config): AgentlineApp {
             sessionKey: lockKey,
             notifyUserId: e.user,
             onQuery: (handle) => activeTurns.set(lockKey, handle),
+            model: threadOverrides.model,
+            permissionMode: threadOverrides.permissionMode,
             postApproval,
           },
           timeline,

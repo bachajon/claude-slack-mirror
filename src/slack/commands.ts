@@ -1,0 +1,143 @@
+import { listSessions, getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
+
+/**
+ * Text commands.
+ *
+ * Deliberately not Slack slash commands: a leading `/` is intercepted by
+ * Slack's own command handling (`/help` opens Slack help and never reaches the
+ * app), and registering real ones would require a manifest change plus an app
+ * reinstall. Bare words in a DM avoid both.
+ *
+ * Every pattern is anchored so ordinary prose is never swallowed — "help me
+ * debug this" is a prompt, "help" is a command.
+ */
+
+export interface ThreadOverrides {
+  model?: string;
+  permissionMode?: "default" | "plan" | "acceptEdits";
+}
+
+export interface CommandContext {
+  cwd: string;
+  /** Bind this thread to an existing session id. */
+  attach: (sessionId: string) => Promise<void>;
+  /** Currently bound session, if any. */
+  currentSessionId: () => Promise<string | undefined>;
+  overrides: ThreadOverrides;
+}
+
+export interface CommandResult {
+  /** Message to post back. */
+  text: string;
+}
+
+const HELP = `*agentline commands*
+
+\`help\` — this message
+\`sessions\` — list recent Claude sessions in this project
+\`attach <session-id>\` — continue an existing session in this thread
+\`model <opus|sonnet|haiku|…>\` — set the model for this thread
+\`mode <default|plan|acceptEdits>\` — set the permission mode
+\`stop\` — interrupt the running turn
+
+Anything else is sent to the agent as a prompt.`;
+
+const MODES = new Set(["default", "plan", "acceptEdits"]);
+
+function formatAge(ms: number): string {
+  const minutes = Math.round((Date.now() - ms) / 60_000);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours}h ago` : `${Math.round(hours / 24)}d ago`;
+}
+
+/**
+ * Returns a result when the text is a command, or null to treat it as a
+ * prompt for the agent.
+ */
+export async function handleCommand(
+  text: string,
+  ctx: CommandContext,
+): Promise<CommandResult | null> {
+  const input = text.trim();
+
+  if (/^help$/i.test(input)) return { text: HELP };
+
+  if (/^sessions$/i.test(input)) {
+    const sessions = await listSessions({ dir: ctx.cwd, limit: 10 });
+    if (sessions.length === 0) {
+      return { text: `No sessions found for \`${ctx.cwd}\`.` };
+    }
+    const current = await ctx.currentSessionId();
+    const lines = sessions.map((s) => {
+      const marker = s.sessionId === current ? "*→*" : "•";
+      const title = (s.customTitle ?? s.summary ?? s.firstPrompt ?? "untitled").slice(0, 60);
+      return `${marker} \`${s.sessionId}\`\n   ${title} — ${formatAge(s.lastModified)}`;
+    });
+    return {
+      text: `*Recent sessions in* \`${ctx.cwd}\`\n\n${lines.join("\n")}\n\n_Use_ \`attach <session-id>\` _to continue one here._`,
+    };
+  }
+
+  const attach = /^attach\s+([0-9a-f-]{36})$/i.exec(input);
+  if (attach) {
+    const sessionId = attach[1]!;
+    // Verify before binding: attaching to a nonexistent id would otherwise
+    // fail confusingly on the next turn, as a silently-fresh session.
+    const info = await getSessionInfo(sessionId, { dir: ctx.cwd });
+    if (!info) {
+      return {
+        text:
+          `No session \`${sessionId}\` in \`${ctx.cwd}\`.\n` +
+          `Sessions are keyed by working directory — one from a different project won't be found here. Try \`sessions\`.`,
+      };
+    }
+    await ctx.attach(sessionId);
+    const title = info.customTitle ?? info.summary ?? "untitled";
+    return {
+      text:
+        `Attached to \`${sessionId}\`\n_${title}_\n\n` +
+        `Next message continues that session. Note this thread now *writes to* it — ` +
+        `the same transcript \`claude --resume\` opens.`,
+    };
+  }
+  if (/^attach\b/i.test(input)) {
+    return { text: "Usage: `attach <session-id>` — run `sessions` to see ids." };
+  }
+
+  const model = /^model\s+(\S+)$/i.exec(input);
+  if (model) {
+    ctx.overrides.model = model[1]!;
+    return { text: `Model for this thread set to \`${model[1]}\`.` };
+  }
+  if (/^model$/i.test(input)) {
+    return {
+      text: ctx.overrides.model
+        ? `Model for this thread: \`${ctx.overrides.model}\`.`
+        : "Using the default model. Set one with `model <name>`.",
+    };
+  }
+
+  const mode = /^mode\s+(\S+)$/i.exec(input);
+  if (mode) {
+    const value = mode[1]!;
+    if (!MODES.has(value)) {
+      return { text: `Unknown mode \`${value}\`. One of: ${[...MODES].join(", ")}.` };
+    }
+    ctx.overrides.permissionMode = value as ThreadOverrides["permissionMode"];
+    const note =
+      value === "acceptEdits"
+        ? "\n:warning: File edits are auto-approved in this mode — they no longer prompt in Slack."
+        : value === "plan"
+          ? "\nThe agent will plan without editing files."
+          : "";
+    return { text: `Permission mode for this thread set to \`${value}\`.${note}` };
+  }
+  if (/^mode$/i.test(input)) {
+    return {
+      text: `Permission mode: \`${ctx.overrides.permissionMode ?? "default"}\`. One of: ${[...MODES].join(", ")}.`,
+    };
+  }
+
+  return null;
+}

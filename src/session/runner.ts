@@ -22,6 +22,10 @@ export interface RunnerDeps {
    * outside (see the interrupt path in slack/app.ts).
    */
   onQuery?: (handle: { close: () => void }) => void;
+  /** Per-thread model override (see the `model` command). */
+  model?: string;
+  /** Per-thread permission mode (see the `mode` command). */
+  permissionMode?: "default" | "plan" | "acceptEdits";
   /** Post an approval card and return once it's visible. */
   postApproval: (blocks: ReturnType<typeof approvalBlocks>) => Promise<void>;
 }
@@ -155,7 +159,8 @@ export async function runTurn(
       // third-party inference (Bedrock/Vertex/Mantle) work without any config
       // here, and what makes the resumed session the same one on disk.
       settingSources: ["user", "project", "local"],
-      permissionMode: "default",
+      permissionMode: deps.permissionMode ?? "default",
+      ...(deps.model ? { model: deps.model } : {}),
       env: agentEnv(deps.operatorEnvKeys),
       ...(input.resumeSessionId ? { resume: input.resumeSessionId } : {}),
       canUseTool,
