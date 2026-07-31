@@ -16,7 +16,7 @@ if (existsSync(envPath)) {
 
 async function main(): Promise<void> {
   const config = loadConfig(operatorEnvKeys);
-  const { app, shutdown, catchUp } = createApp(config);
+  const { app, shutdown, catchUp, resumeMirrors } = createApp(config);
 
   // Containers and supervisors stop with SIGTERM; Ctrl-C sends SIGINT. Both
   // need the same teardown, and a second signal should force the exit rather
@@ -38,6 +38,10 @@ async function main(): Promise<void> {
   // Reconcile after connecting, so any reply we post actually goes out.
   await catchUp().catch((error) => {
     console.error("catch-up failed:", (error as Error).message);
+  });
+
+  await resumeMirrors().catch((error) => {
+    console.error("resuming mirrors failed:", (error as Error).message);
   });
   // eslint-disable-next-line no-console
   console.log(

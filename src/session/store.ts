@@ -28,6 +28,12 @@ export interface ThreadBinding {
    * assume events were queued.
    */
   lastSeenTs?: string;
+  /**
+   * Whether this thread mirrors its session's transcript. Persisted so a
+   * restart resumes mirroring — a mirror that silently stops when the process
+   * bounces is worse than none, because the thread looks live but isn't.
+   */
+  mirrored?: boolean;
 }
 
 export class SessionStore {
@@ -87,6 +93,16 @@ export class SessionStore {
     const key = SessionStore.key(channel, threadTs);
     const previous = this.#map.get(key);
     this.#map.set(key, { ...previous, sessionId, cwd });
+    await this.#persist();
+  }
+
+  /** Turn transcript mirroring on or off for a thread. */
+  async setMirrored(channel: string, threadTs: string, mirrored: boolean): Promise<void> {
+    await this.#load();
+    const key = SessionStore.key(channel, threadTs);
+    const previous = this.#map.get(key);
+    if (!previous) return;
+    this.#map.set(key, { ...previous, mirrored });
     await this.#persist();
   }
 

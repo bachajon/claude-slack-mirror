@@ -24,6 +24,8 @@ export interface AgentlineApp {
   app: InstanceType<typeof App>;
   /** Report messages that arrived while the service was down. */
   catchUp: () => Promise<void>;
+  /** Restart transcript tails that were active before shutdown. */
+  resumeMirrors: () => Promise<void>;
   /**
    * Stop cleanly: refuse new turns, abort in-flight ones, deny anything
    * waiting on a human, and close the Slack connection. Without this a
@@ -65,6 +67,48 @@ export function createApp(config: Config): AgentlineApp {
 
   /** Live transcript tails, keyed by thread. */
   const mirrors = new Map<string, SessionMirror>();
+
+  /** Start (or restart) a transcript tail for one thread. */
+  function beginMirror(
+    channel: string,
+    threadTs: string,
+    sessionId: string,
+    sessionCwd: string,
+  ): void {
+    const key = SessionStore.key(channel, threadTs);
+    mirrors.get(key)?.stop();
+    const mirror = new SessionMirror({
+      sessionId,
+      cwd: sessionCwd,
+      // Turns we drive are already streamed live by the timeline; relaying
+      // them again from the transcript would duplicate every reply.
+      skipOwnTurns: true,
+      onEntry: async (entry) => {
+        const rendered = formatEntry(entry);
+        if (!rendered) return;
+        for (const piece of chunkText(rendered)) {
+          await app.client.chat
+            .postMessage({ channel, thread_ts: threadTs, text: piece })
+            .catch(() => {});
+        }
+      },
+    });
+    mirror.start();
+    mirrors.set(key, mirror);
+    console.log(`[mirror] started for ${sessionId} in ${key}`);
+  }
+
+  /** Resume mirrors that were running before the last shutdown. */
+  async function resumeMirrors(): Promise<void> {
+    for (const { channel, threadTs, binding } of await sessions.all().catch(() => [])) {
+      if (!binding.mirrored || !binding.sessionId || !binding.cwd) continue;
+      try {
+        beginMirror(channel, threadTs, binding.sessionId, binding.cwd);
+      } catch (error) {
+        console.log(`[mirror] could not resume ${binding.sessionId}: ${(error as Error).message}`);
+      }
+    }
+  }
 
   /** Threads currently blocked on a human decision. */
   const pendingApprovalThreads = new Set<string>();
@@ -179,33 +223,15 @@ export function createApp(config: Config): AgentlineApp {
         // turns driven from the CLI or desktop app show up here. Together the
         // thread is a two-way window on one conversation.
         await sessions.set(e.channel, threadTs, sessionId, sessionCwd);
-        mirrors.get(lockKey)?.stop();
-        const mirror = new SessionMirror({
-          sessionId,
-          cwd: sessionCwd,
-          // Turns we drive are already streamed live into the thread by the
-          // timeline; relaying them again from the transcript would duplicate
-          // everything the agent says.
-          skipOwnTurns: true,
-          onEntry: async (entry) => {
-            const rendered = formatEntry(entry);
-            if (!rendered) return;
-            for (const piece of chunkText(rendered)) {
-              await client.chat
-                .postMessage({ channel: e.channel, thread_ts: threadTs, text: piece })
-                .catch(() => {});
-            }
-          },
-        });
-        mirror.start();
-        mirrors.set(lockKey, mirror);
-        console.log(`[mirror] started for ${sessionId} in ${lockKey}`);
+        beginMirror(e.channel, threadTs, sessionId, sessionCwd);
+        await sessions.setMirrored(e.channel, threadTs, true);
       },
       stopMirror: () => {
         const existing = mirrors.get(lockKey);
         if (!existing) return false;
         existing.stop();
         mirrors.delete(lockKey);
+        void sessions.setMirrored(e.channel, threadTs, false);
         console.log(`[mirror] stopped for ${lockKey}`);
         return true;
       },
@@ -603,5 +629,5 @@ export function createApp(config: Config): AgentlineApp {
     console.log("[shutdown] complete");
   }
 
-  return { app, shutdown, catchUp };
+  return { app, shutdown, catchUp, resumeMirrors };
 }
