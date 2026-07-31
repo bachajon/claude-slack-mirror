@@ -35,6 +35,8 @@ export interface RunResult {
   finalText: string;
   /** True when the turn was aborted rather than finishing on its own. */
   interrupted: boolean;
+  /** True when the conversation was compacted during this turn. */
+  compacted: boolean;
 }
 
 /**
@@ -151,6 +153,7 @@ export async function runTurn(
   };
 
   let interrupted = false;
+  let compacted = false;
   const response = query({
     prompt: input.prompt,
     options: {
@@ -226,5 +229,5 @@ export async function runTurn(
     if (!interrupted) throw error;
   }
 
-  return { sessionId, finalText, interrupted };
+  return { sessionId, finalText, interrupted, compacted };
 }

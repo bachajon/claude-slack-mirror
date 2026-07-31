@@ -6,7 +6,7 @@ import { runTurn } from "../session/runner.js";
 import { Timeline } from "./timeline.js";
 import { decodeApprovalValue, APPROVAL_VALUE_PREFIX } from "./encoding.js";
 import { APPROVAL_ACTION_ID, resolvedApprovalBlocks } from "./blocks.js";
-import { handleCommand, type ThreadOverrides } from "./commands.js";
+import { handleCommand, type ThreadOverrides, type CommandResult } from "./commands.js";
 
 const { App, LogLevel } = bolt;
 
@@ -163,9 +163,11 @@ export function createApp(config: Config): AgentlineApp {
       currentSessionId: async () => (await sessions.get(e.channel, threadTs))?.sessionId,
       attach: (sessionId, sessionCwd) =>
         sessions.set(e.channel, threadTs, sessionId, sessionCwd),
-    }).catch((error) => ({ text: `Command failed: ${(error as Error).message}` }));
+    }).catch(
+      (error): CommandResult => ({ text: `Command failed: ${(error as Error).message}` }),
+    );
 
-    if (command) {
+    if (command?.text) {
       console.log(`[cmd] ${e.text.split(/\s+/)[0]}`);
       await client.chat.postMessage({
         channel: e.channel,
@@ -174,6 +176,10 @@ export function createApp(config: Config): AgentlineApp {
       });
       return;
     }
+
+    // Some commands are instructions to Claude Code itself and have to run as
+    // a turn; substitute the prompt and fall through.
+    const prompt = command?.prompt ?? e.text;
 
     console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
 
@@ -221,7 +227,7 @@ export function createApp(config: Config): AgentlineApp {
             postApproval,
           },
           timeline,
-          { prompt: e.text!, resumeSessionId },
+          { prompt, resumeSessionId },
         );
 
         const isNewSession = Boolean(result.sessionId) && !resumeSessionId;
@@ -239,6 +245,8 @@ export function createApp(config: Config): AgentlineApp {
 
         const closing = result.interrupted
           ? { markdown: "_Interrupted._" }
+          : result.compacted
+          ? { markdown: "_Conversation compacted — earlier turns summarized to free up context._" }
           : footer
             ? { markdown: footer }
             : result.finalText
