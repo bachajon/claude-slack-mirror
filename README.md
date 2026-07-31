@@ -200,8 +200,12 @@ from your phone. The SDK exposes everything needed —
       development was a config problem that surfaced late and confusingly — a
       missing `im:history` scope as total silence, an unauthenticated agent as
       a hang, an inherited proxy as ConnectionRefused. All checkable in seconds.
-- [ ] **Read-only mirror mode** — tail an existing session into Slack with *no*
-      credentials at all. Much lower-risk posture, and matches the repo name.
+- [x] **Read-only mirror mode** (`scripts/mirror.ts`) — tails a session
+      transcript into a Slack thread and relays new turns. Never spawns the
+      agent and needs no model credentials at all, only a Slack token, so
+      watching a run is a strictly weaker capability than driving one: nothing
+      in this path can execute anything. Verified running with every
+      Claude/Anthropic variable stripped from the environment.
 - [x] **Offline catch-up.** Slack documents no delivery guarantee for a
       disconnected Socket Mode app, so on startup every known thread is
       reconciled against `conversations.replies` and any messages that arrived
@@ -238,6 +242,7 @@ npm run doctor                                # config/scopes/auth pre-flight
 npm test                                      # offline unit tests
 npx tsx scripts/smoke-slack.ts <channel-id>   # Slack rendering, no agent
 npx tsx scripts/smoke-agent.ts                # agent + gate + resume, no Slack
+npx tsx scripts/mirror.ts <session-id> <channel-id>   # read-only follow, no agent
 ```
 
 `smoke-slack` drives `Timeline` against the live API (stream open, task cards
