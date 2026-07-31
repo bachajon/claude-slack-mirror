@@ -94,7 +94,7 @@ async function main(): Promise<void> {
   };
 
   const result = await runTurn(
-    { cwd, operatorEnvKeys, approvals, notifyUserId, postApproval },
+    { cwd, operatorEnvKeys, approvals, sessionKey: "live-thread", notifyUserId, postApproval },
     timeline,
     {
       prompt:

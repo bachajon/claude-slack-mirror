@@ -69,15 +69,22 @@ export function approvalBlocks(
             decision: "allow-once",
           }),
         },
-        {
-          type: "button",
-          text: { type: "plain_text", text: `Always allow ${request.toolName}` },
-          action_id: `${APPROVAL_ACTION_ID}_allow_always`,
-          value: encodeApprovalValue({
-            approvalId: request.id,
-            decision: "allow-always",
-          }),
-        },
+        // Only offered when the grant can be described narrowly. A command
+        // with shell metacharacters has no honest summary — `ls; rm -rf /`
+        // would read as "always allow ls" — so it stays one-time only.
+        ...(request.scope
+          ? [
+              {
+                type: "button",
+                text: { type: "plain_text", text: `Always allow ${request.scope}` },
+                action_id: `${APPROVAL_ACTION_ID}_allow_always`,
+                value: encodeApprovalValue({
+                  approvalId: request.id,
+                  decision: "allow-always",
+                }),
+              },
+            ]
+          : []),
         {
           type: "button",
           text: { type: "plain_text", text: "Deny" },
