@@ -51,10 +51,16 @@ export function decodeApprovalValue(value: unknown): ApprovalPayload | null {
   }
 
   if (typeof parsed !== "object" || parsed === null) return null;
-  const { approvalId, decision } = parsed as Record<string, unknown>;
+  const { approvalId, decision, userAnswer } = parsed as Record<string, unknown>;
 
   if (typeof approvalId !== "string" || approvalId.length === 0) return null;
   if (!isApprovalDecision(decision)) return null;
 
-  return { approvalId, decision };
+  // Preserve the AskUserQuestion selection; without this the chosen option
+  // is silently dropped and never reaches Claude.
+  return {
+    approvalId,
+    decision,
+    ...(typeof userAnswer === "string" ? { userAnswer } : {}),
+  };
 }

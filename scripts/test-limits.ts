@@ -153,5 +153,22 @@ console.log("\ncommands\n");
   check("prose passes through", (await handleCommand("tell me about this project", mk())) === null);
 }
 
+// --- approval encoding ------------------------------------------------------
+// The AskUserQuestion selection rides in the button value; a decode that drops
+// it silently defeats the feature (the choice never reaches Claude).
+import { encodeApprovalValue, decodeApprovalValue } from "../src/slack/encoding.js";
+
+console.log("\napproval encoding\n");
+{
+  const round = decodeApprovalValue(
+    encodeApprovalValue({ approvalId: "abc-123", decision: "allow-once", userAnswer: "Option B" }),
+  );
+  check("decode preserves userAnswer", round?.userAnswer === "Option B");
+  check("decode preserves approvalId + decision", round?.approvalId === "abc-123" && round?.decision === "allow-once");
+  const plain = decodeApprovalValue(encodeApprovalValue({ approvalId: "x", decision: "deny" }));
+  check("decode omits userAnswer when absent", plain?.userAnswer === undefined);
+  check("decode fails closed on garbage", decodeApprovalValue("not-ours") === null);
+}
+
 console.log(failures ? `\n${failures} failure(s)` : "\nAll tests passed.");
 process.exit(failures ? 1 : 0);
