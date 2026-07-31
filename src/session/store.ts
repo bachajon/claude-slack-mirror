@@ -90,13 +90,29 @@ export class SessionStore {
     await this.#persist();
   }
 
-  /** Record the last handled message, for offline catch-up on restart. */
+  /**
+   * Record the last handled message, for offline catch-up on restart.
+   *
+   * Monotonic: the marker only ever moves forward. Slack's
+   * `conversations.replies` always returns the thread parent regardless of the
+   * `oldest` filter, so a naive "take the newest survivor" can hand back the
+   * root message and drag the marker backwards — after which every restart
+   * re-reports the same gap forever.
+   *
+   * Upserts, because a thread's first message is handled before any session
+   * exists to bind to; without this, the opening message of every thread would
+   * be left unmarked and reported as missed on the next restart.
+   */
   async markSeen(channel: string, threadTs: string, ts: string): Promise<void> {
     await this.#load();
     const key = SessionStore.key(channel, threadTs);
     const previous = this.#map.get(key);
-    if (!previous) return;
-    this.#map.set(key, { ...previous, lastSeenTs: ts });
+    if (previous?.lastSeenTs && Number(ts) <= Number(previous.lastSeenTs)) return;
+    this.#map.set(key, {
+      sessionId: previous?.sessionId ?? "",
+      cwd: previous?.cwd ?? "",
+      lastSeenTs: ts,
+    });
     await this.#persist();
   }
 
