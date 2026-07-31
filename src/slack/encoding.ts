@@ -13,6 +13,8 @@ export const SLACK_BUTTON_VALUE_MAX = 2000;
 export interface ApprovalPayload {
   approvalId: string;
   decision: ApprovalDecision;
+  /** For AskUserQuestion: the option label the user selected. */
+  userAnswer?: string;
 }
 
 function isApprovalDecision(value: unknown): value is ApprovalDecision {

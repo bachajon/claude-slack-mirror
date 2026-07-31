@@ -556,7 +556,7 @@ export function createApp(config: Config): AgentlineApp {
         return;
       }
 
-      const request = approvals.resolve(payload.approvalId, payload.decision);
+      const request = approvals.resolve(payload.approvalId, payload.decision, payload.userAnswer);
       if (!request) {
         // Already resolved or expired — leave a note, don't reopen the gate.
         await respond({
@@ -574,7 +574,7 @@ export function createApp(config: Config): AgentlineApp {
           channel: message.channel.id,
           ts: message.message.ts,
           text: `Approval ${payload.decision}`,
-          blocks: resolvedApprovalBlocks(request, payload.decision, userId) as never,
+          blocks: resolvedApprovalBlocks(request, payload.decision, userId, payload.userAnswer) as never,
         });
       }
     },

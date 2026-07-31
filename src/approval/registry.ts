@@ -6,6 +6,16 @@ import { randomUUID } from "node:crypto";
  */
 export type ApprovalDecision = "allow-once" | "allow-always" | "deny";
 
+/**
+ * The resolved outcome of an approval request.
+ * `userAnswer` carries the option label the user selected for
+ * `AskUserQuestion` tool calls so the runner can return it to Claude.
+ */
+export interface ApprovalResult {
+  decision: ApprovalDecision;
+  userAnswer?: string;
+}
+
 export interface ApprovalRequest {
   id: string;
   /**
@@ -59,7 +69,7 @@ export function permissionScope(toolName: string, input: unknown): string | null
 
 interface PendingEntry {
   request: ApprovalRequest;
-  settle: (decision: ApprovalDecision) => void;
+  settle: (result: ApprovalResult) => void;
   timer: NodeJS.Timeout;
 }
 
@@ -96,7 +106,7 @@ export class ApprovalRegistry {
     sessionKey: string;
     toolName: string;
     toolInput: unknown;
-  }): { request: ApprovalRequest; decision: Promise<ApprovalDecision> } {
+  }): { request: ApprovalRequest; decision: Promise<ApprovalResult> } {
     const request: ApprovalRequest = {
       id: randomUUID(),
       sessionKey: input.sessionKey,
@@ -106,10 +116,10 @@ export class ApprovalRegistry {
       scope: permissionScope(input.toolName, input.toolInput),
     };
 
-    const decision = new Promise<ApprovalDecision>((resolvePromise) => {
+    const decision = new Promise<ApprovalResult>((resolvePromise) => {
       const timer = setTimeout(() => {
         this.#pending.delete(request.id);
-        resolvePromise("deny");
+        resolvePromise({ decision: "deny" });
       }, this.#timeoutMs);
       // Don't hold the event loop open purely for a pending approval.
       timer.unref?.();
@@ -117,10 +127,10 @@ export class ApprovalRegistry {
       this.#pending.set(request.id, {
         request,
         timer,
-        settle: (value) => {
+        settle: (result) => {
           clearTimeout(timer);
           this.#pending.delete(request.id);
-          resolvePromise(value);
+          resolvePromise(result);
         },
       });
     });
@@ -129,7 +139,7 @@ export class ApprovalRegistry {
   }
 
   /** Returns false if the id is unknown (already resolved, or expired). */
-  resolve(id: string, decision: ApprovalDecision): ApprovalRequest | null {
+  resolve(id: string, decision: ApprovalDecision, userAnswer?: string): ApprovalRequest | null {
     const entry = this.#pending.get(id);
     if (!entry) return null;
 
@@ -144,7 +154,7 @@ export class ApprovalRegistry {
       allowed.add(entry.request.scope);
     }
 
-    entry.settle(decision);
+    entry.settle({ decision, userAnswer });
     return entry.request;
   }
 
