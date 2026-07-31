@@ -31,15 +31,24 @@ function truncate(text: string, max = MAX_PREVIEW): string {
  * action handler can resolve any pending approval without server-side lookup
  * of which button was which.
  */
-export function approvalBlocks(request: ApprovalRequest): AnyBlock[] {
+export function approvalBlocks(
+  request: ApprovalRequest,
+  /**
+   * User to @-mention. A threaded card on its own may not raise a mobile
+   * push, which defeats approving from a phone; the mention is what makes
+   * the notification fire.
+   */
+  notifyUserId?: string,
+): AnyBlock[] {
   const preview = truncate(summarizeToolInput(request.toolName, request.toolInput));
+  const mention = notifyUserId ? `<@${notifyUserId}> ` : "";
 
   return [
     {
       type: "section",
       text: {
         type: "mrkdwn",
-        text: `*Approval required* — \`${request.toolName}\``,
+        text: `${mention}*Approval required* — \`${request.toolName}\``,
       },
     },
     {

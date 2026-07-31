@@ -20,6 +20,12 @@ export interface Config {
   cwd: string;
   approvalTimeoutMs: number;
   stateDir: string;
+  /**
+   * Slack user IDs permitted to drive the agent. Empty means "deny everyone"
+   * — this gates shell access to the host, so it fails closed rather than
+   * defaulting to the whole workspace.
+   */
+  allowedUsers: Set<string>;
 }
 
 function required(name: string): string {
@@ -91,5 +97,17 @@ export function loadConfig(operatorEnvKeys = new Set<string>()): Config {
       clean(process.env.AGENTLINE_APPROVAL_TIMEOUT_MS) ?? 300_000,
     ),
     stateDir: expandHome(clean(process.env.AGENTLINE_STATE_DIR) ?? "~/.agentline"),
+    allowedUsers: parseUserList(clean(process.env.AGENTLINE_ALLOWED_USERS)),
   };
+}
+
+/** Comma/space separated Slack user IDs; tolerates `<@U123>` and `@U123`. */
+function parseUserList(value: string | undefined): Set<string> {
+  const users = new Set<string>();
+  if (!value) return users;
+  for (const raw of value.split(/[,\s]+/)) {
+    const id = raw.trim().replace(/^<@/, "").replace(/>$/, "").replace(/^@/, "");
+    if (id) users.add(id.toUpperCase());
+  }
+  return users;
 }

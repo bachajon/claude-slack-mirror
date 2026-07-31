@@ -9,6 +9,8 @@ export interface RunnerDeps {
   /** Keys explicitly set in .env; see agentEnv(). */
   operatorEnvKeys: Set<string>;
   approvals: ApprovalRegistry;
+  /** Slack user to @-mention on approval cards, so a phone push fires. */
+  notifyUserId?: string;
   /** Post an approval card and return once it's visible. */
   postApproval: (blocks: ReturnType<typeof approvalBlocks>) => Promise<void>;
 }
@@ -118,7 +120,7 @@ export async function runTurn(
     });
 
     console.log(`[gate] awaiting Slack approval for ${toolName} (id=${request.id})`);
-    await deps.postApproval(approvalBlocks(request));
+    await deps.postApproval(approvalBlocks(request, deps.notifyUserId));
     const result = await decision;
     console.log(`[gate] ${toolName} -> ${result}`);
 

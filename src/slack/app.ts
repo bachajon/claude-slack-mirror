@@ -73,6 +73,21 @@ export function createApp(config: Config): InstanceType<typeof App> {
       console.log(`[skip] bot_id=${e.bot_id ?? "-"} hasText=${Boolean(e.text)}`);
       return;
     }
+
+    // Driving the agent means running commands on the host, so this fails
+    // closed: an unlisted sender (or an empty allowlist) is refused.
+    if (!e.user || !config.allowedUsers.has(e.user.toUpperCase())) {
+      console.log(`[deny] unauthorized sender: ${e.user ?? "unknown"}`);
+      await client.chat.postMessage({
+        channel: e.channel,
+        thread_ts: e.thread_ts ?? e.ts,
+        text:
+          "Not authorized to use this agent. Add your Slack user ID to " +
+          "`AGENTLINE_ALLOWED_USERS` and restart.",
+      });
+      return;
+    }
+
     console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
 
     // Slack agent DMs thread off the first message; fall back to its ts.
@@ -99,7 +114,7 @@ export function createApp(config: Config): InstanceType<typeof App> {
           await client.chat.postMessage({
             channel: e.channel,
             thread_ts: threadTs,
-            text: "Approval required",
+            text: e.user ? `<@${e.user}> approval required` : "Approval required",
             blocks: blocks as never,
           });
         }
@@ -107,7 +122,13 @@ export function createApp(config: Config): InstanceType<typeof App> {
 
       try {
         const result = await runTurn(
-          { cwd: config.cwd, operatorEnvKeys: config.operatorEnvKeys, approvals, postApproval },
+          {
+            cwd: config.cwd,
+            operatorEnvKeys: config.operatorEnvKeys,
+            approvals,
+            notifyUserId: e.user,
+            postApproval,
+          },
           timeline,
           { prompt: e.text!, resumeSessionId },
         );
@@ -153,6 +174,19 @@ export function createApp(config: Config): InstanceType<typeof App> {
       const value = (action as { value?: string }).value;
       const payload = decodeApprovalValue(value);
       if (!payload) return; // fail closed on anything malformed
+
+      // Anyone who can see the card can press it, so the approver is checked
+      // against the same allowlist as the sender.
+      const tapper = (body as { user?: { id?: string } }).user?.id;
+      if (!tapper || !config.allowedUsers.has(tapper.toUpperCase())) {
+        console.log(`[deny] unauthorized approver: ${tapper ?? "unknown"}`);
+        await respond({
+          replace_original: false,
+          response_type: "ephemeral",
+          text: "You are not authorized to approve actions for this agent.",
+        });
+        return;
+      }
 
       const request = approvals.resolve(payload.approvalId, payload.decision);
       if (!request) {

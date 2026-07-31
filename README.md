@@ -47,6 +47,47 @@ Requires Node ≥ 20 and a working local `claude` install (interactive `claude -
 
 agentline sets no backend config of its own. Point your local `claude` at Bedrock first (either `claude` → `/setup-bedrock`, which writes to `~/.claude/settings.json`, or export `CLAUDE_CODE_USE_BEDROCK=1` + `AWS_REGION`), confirm `claude` works, then run agentline in that same environment.
 
+## Roadmap
+
+Gaps found by comparing against mature bridges — [OpenClaw](https://github.com/openclaw/openclaw)'s
+Slack channel plugin (~29 platforms, deep per-platform hardening) and
+[afk-code](https://github.com/clharman/afk-code) (Claude Code → Telegram/Discord/Slack).
+
+**Security — do these before running unattended**
+
+- [x] **Sender authorization.** Any workspace member who can DM the app gets
+      shell on the host. Restrict to an allowlist. (OpenClaw: `group-policy.ts`)
+- [ ] **Approver authorization.** Anyone who can see an approval card can tap
+      it, including a user who didn't start the turn. (OpenClaw: `approval-auth.ts`)
+- [ ] **Scope "Always allow" to a command, not a tool.** Approving `Bash` once
+      currently grants unrestricted shell for the session; Claude Code's own
+      rules are scoped (`Bash(ls *)`).
+- [ ] **Fix `sessionKey: "pending"`.** The first approval of a thread is
+      recorded before the session id is known, so "Always allow" lands under
+      the wrong key.
+
+**Reliability**
+
+- [ ] **Message limits and chunking.** Slack caps text length; long tool output
+      or a large answer will fail the call outright. (OpenClaw: `limits.ts`)
+- [ ] **Typed error handling + retries** for rate limits and transient Slack
+      failures. (OpenClaw: `errors.ts`)
+- [ ] **Reconnect handling.** Socket Mode drops; in-flight approvals should
+      survive or fail closed with a visible message.
+- [ ] **Graceful shutdown** — deny pending approvals and close open streams.
+- [ ] **Block fallback text** so notifications and screen readers render.
+      (OpenClaw: `blocks-fallback.ts`)
+
+**Features (parity with afk-code)**
+
+- [ ] **Interrupt a running turn.** No way to stop a runaway agent today.
+- [ ] **Slash commands**: `/sessions`, `/model`, `/compact`, `/mode`.
+- [ ] **Image and file output** — surface artifacts the agent writes.
+- [ ] **Read-only mirror mode.** Tail an existing session into Slack with no
+      credentials at all — different, much lower-risk security posture.
+- [ ] `app_context_changed` handling for context-aware replies.
+- [ ] **`doctor` command** to validate config/scopes/auth before first run.
+
 ## Testing
 
 Two smoke scripts cover the layers independently, so neither needs a human in
