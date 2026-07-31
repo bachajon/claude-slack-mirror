@@ -82,7 +82,7 @@ async function main(): Promise<void> {
   // nothing about whether the gate works.
   console.log("Turn 1: run a state-changing tool");
   const first = await runTurn(
-    { cwd, operatorEnvKeys, approvals, postApproval },
+    { cwd, operatorEnvKeys, approvals, sessionKey: "smoke-thread", postApproval },
     timeline as unknown as Timeline,
     {
       prompt:
@@ -109,7 +109,7 @@ async function main(): Promise<void> {
   console.log("\nTurn 2: resume the same session");
   const timeline2 = new StubTimeline();
   const second = await runTurn(
-    { cwd, operatorEnvKeys, approvals, postApproval },
+    { cwd, operatorEnvKeys, approvals, sessionKey: "smoke-thread", postApproval },
     timeline2 as unknown as Timeline,
     {
       prompt: "What exact string did you echo a moment ago? Reply with just that string.",

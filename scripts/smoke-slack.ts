@@ -101,6 +101,7 @@ async function main(): Promise<void> {
     toolName: "Bash",
     toolInput: { command: "ls -la /tmp" },
     createdAt: Date.now(),
+    scope: "Bash(ls)",
   };
   await timeline.stop({ blocks: approvalBlocks(request) });
   step("stopStream with approval blocks");

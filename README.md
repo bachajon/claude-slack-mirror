@@ -74,11 +74,14 @@ command set doesn't port directly — the capabilities do, via SDK options).
 
 - [ ] **Interrupt a running turn** (`AbortController` on the SDK query — not a
       keystroke). A runaway agent with shell access currently can't be stopped.
-- [ ] **Scope "Always allow" to a command, not a whole tool.** Approving `Bash`
-      once grants unrestricted shell for the session; Claude Code's own rules
-      are scoped (`Bash(ls *)`).
-- [ ] **Fix `sessionKey: "pending"`** — the first approval of a thread is keyed
-      before the session id exists, so always-allow lands under the wrong key.
+- [x] **Scope "Always allow" to a command, not a whole tool.** Approving
+      `git status` now grants `Bash(git)`, not all of `Bash`. Commands
+      containing shell metacharacters get no scope at all and stay
+      one-time-approval only — `ls; rm -rf /` must never be remembered as
+      "always allow ls". The button is hidden when no safe scope exists.
+- [x] **Fix `sessionKey: "pending"`** — always-allow is now keyed on the Slack
+      thread, which is known upfront, rather than a session id that doesn't
+      exist until the agent's first init message.
 - [ ] **Graceful shutdown** — deny pending approvals, close open streams.
 
 ### M3 — Usability (needed by anyone who didn't build it)

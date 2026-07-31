@@ -8,11 +8,53 @@ export type ApprovalDecision = "allow-once" | "allow-always" | "deny";
 
 export interface ApprovalRequest {
   id: string;
-  /** Opaque key scoping "always allow" memory — here, the Claude session id. */
+  /**
+   * Scopes "always allow" memory. Keyed on the Slack thread rather than the
+   * session id: the id isn't known until the agent's first init message, so
+   * an early approval would otherwise be filed under a placeholder and
+   * forgotten.
+   */
   sessionKey: string;
   toolName: string;
   toolInput: unknown;
   createdAt: number;
+  /**
+   * What "always allow" would grant, or null when the call is too broad to
+   * remember safely (see `permissionScope`). Null hides the button entirely.
+   */
+  scope: string | null;
+}
+
+/** Shell syntax that lets one approved command smuggle in another. */
+const SHELL_METACHARACTERS = /[;&|`$(){}<>]|\n/;
+
+/**
+ * What an "always allow" decision should cover.
+ *
+ * Remembering by tool name alone is far too coarse for `Bash`: approving
+ * `git status` once would silently authorize every future shell command in
+ * the thread. Instead this narrows to the executable — approving `git status`
+ * grants `Bash(git)`, not all of `Bash`.
+ *
+ * Returns null when the command contains shell metacharacters, because the
+ * leading executable stops being a meaningful summary of what runs:
+ * `ls; rm -rf /` would otherwise be remembered as a harmless `Bash(ls)`.
+ * Those calls stay one-time-approval only.
+ */
+export function permissionScope(toolName: string, input: unknown): string | null {
+  if (toolName !== "Bash") return toolName;
+
+  const command = (input as { command?: unknown } | null)?.command;
+  if (typeof command !== "string" || !command.trim()) return null;
+  if (SHELL_METACHARACTERS.test(command)) return null;
+
+  // Skip leading VAR=value assignments to find the real executable.
+  const tokens = command.trim().split(/\s+/);
+  const executable = tokens.find((token) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(token));
+  if (!executable) return null;
+
+  const name = executable.split("/").pop();
+  return name ? `Bash(${name})` : null;
 }
 
 interface PendingEntry {
@@ -38,8 +80,11 @@ export class ApprovalRegistry {
     this.#timeoutMs = timeoutMs;
   }
 
-  isAlwaysAllowed(sessionKey: string, toolName: string): boolean {
-    return this.#alwaysAllowed.get(sessionKey)?.has(toolName) ?? false;
+  /** True when this exact scope was previously granted "always allow". */
+  isAlwaysAllowed(sessionKey: string, toolName: string, toolInput: unknown): boolean {
+    const scope = permissionScope(toolName, toolInput);
+    if (scope === null) return false; // never auto-approve unscopeable calls
+    return this.#alwaysAllowed.get(sessionKey)?.has(scope) ?? false;
   }
 
   /**
@@ -58,6 +103,7 @@ export class ApprovalRegistry {
       toolName: input.toolName,
       toolInput: input.toolInput,
       createdAt: Date.now(),
+      scope: permissionScope(input.toolName, input.toolInput),
     };
 
     const decision = new Promise<ApprovalDecision>((resolvePromise) => {
@@ -87,13 +133,15 @@ export class ApprovalRegistry {
     const entry = this.#pending.get(id);
     if (!entry) return null;
 
-    if (decision === "allow-always") {
+    // A request with no safe scope can only ever be allowed once, even if a
+    // client sends allow-always for it.
+    if (decision === "allow-always" && entry.request.scope !== null) {
       let allowed = this.#alwaysAllowed.get(entry.request.sessionKey);
       if (!allowed) {
         allowed = new Set();
         this.#alwaysAllowed.set(entry.request.sessionKey, allowed);
       }
-      allowed.add(entry.request.toolName);
+      allowed.add(entry.request.scope);
     }
 
     entry.settle(decision);

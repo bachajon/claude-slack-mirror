@@ -126,6 +126,7 @@ export function createApp(config: Config): InstanceType<typeof App> {
             cwd: config.cwd,
             operatorEnvKeys: config.operatorEnvKeys,
             approvals,
+            sessionKey: lockKey,
             notifyUserId: e.user,
             postApproval,
           },
@@ -154,7 +155,7 @@ export function createApp(config: Config): InstanceType<typeof App> {
               : { markdown: "_(done)_" },
         );
       } catch (error) {
-        approvals.denyAll(resumeSessionId ?? "pending");
+        approvals.denyAll(lockKey);
         await timeline.stop({
           markdown: `:warning: Error: ${(error as Error).message}`,
         });

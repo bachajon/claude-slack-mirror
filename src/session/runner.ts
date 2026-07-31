@@ -9,6 +9,12 @@ export interface RunnerDeps {
   /** Keys explicitly set in .env; see agentEnv(). */
   operatorEnvKeys: Set<string>;
   approvals: ApprovalRegistry;
+  /**
+   * Stable key for 'always allow' memory. The Slack thread, not the session
+   * id: the id doesn't exist until the agent's first init message, so an
+   * early approval would be filed under a placeholder and lost.
+   */
+  sessionKey: string;
   /** Slack user to @-mention on approval cards, so a phone push fires. */
   notifyUserId?: string;
   /** Post an approval card and return once it's visible. */
@@ -105,11 +111,11 @@ export async function runTurn(
     toolName: string,
     toolInput: Record<string, unknown>,
   ): Promise<PermissionResult> => {
-    const sessionKey = sessionId ?? "pending";
+    const sessionKey = deps.sessionKey;
     console.log(`[gate] canUseTool fired: ${toolName}`);
 
-    if (deps.approvals.isAlwaysAllowed(sessionKey, toolName)) {
-      console.log(`[gate] ${toolName} already always-allowed`);
+    if (deps.approvals.isAlwaysAllowed(sessionKey, toolName, toolInput)) {
+      console.log(`[gate] ${toolName} already always-allowed for this thread`);
       return { behavior: "allow", updatedInput: toolInput };
     }
 
