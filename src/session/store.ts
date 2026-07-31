@@ -124,7 +124,11 @@ export class SessionStore {
     const key = SessionStore.key(channel, threadTs);
     const previous = this.#map.get(key);
     if (previous?.lastSeenTs && Number(ts) <= Number(previous.lastSeenTs)) return;
+    // Spread `previous` first: building a fresh object here silently dropped
+    // every other field on the binding (notably `mirrored`), and because this
+    // runs on every message the loss was immediate and easy to miss.
     this.#map.set(key, {
+      ...previous,
       sessionId: previous?.sessionId ?? "",
       cwd: previous?.cwd ?? "",
       lastSeenTs: ts,

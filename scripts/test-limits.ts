@@ -86,5 +86,30 @@ for (const command of [
 }
 check("empty command has no scope", permissionScope("Bash", { command: "   " }) === null);
 
+
+// --- session store field preservation -------------------------------------
+import { SessionStore } from "../src/session/store.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+console.log("\nsession store\n");
+{
+  const dir = mkdtempSync(join(tmpdir(), "agentline-store-"));
+  const store = new SessionStore(dir);
+  await store.set("C1", "T1", "sess-1", "/proj");
+  await store.setMirrored("C1", "T1", true);
+  // markSeen runs on every message; it must not drop sibling fields.
+  await store.markSeen("C1", "T1", "1785000000.000000");
+  const b = await store.get("C1", "T1");
+  check("markSeen preserves mirrored", b?.mirrored === true);
+  check("markSeen preserves sessionId", b?.sessionId === "sess-1");
+  check("markSeen preserves cwd", b?.cwd === "/proj");
+  check("markSeen records ts", b?.lastSeenTs === "1785000000.000000");
+  // Monotonic: an older ts must not move the marker backwards.
+  await store.markSeen("C1", "T1", "1784000000.000000");
+  check("markSeen is monotonic", (await store.get("C1", "T1"))?.lastSeenTs === "1785000000.000000");
+}
+
 console.log(failures ? `\n${failures} failure(s)` : "\nAll tests passed.");
 process.exit(failures ? 1 : 0);
