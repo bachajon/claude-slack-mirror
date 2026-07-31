@@ -41,7 +41,7 @@ function warn(msg: string, fix?: string): void {
 }
 
 async function main(): Promise<void> {
-  console.log("\nagentline doctor\n");
+  console.log("\nclaude-slack-mirror doctor\n");
 
   // --- config -------------------------------------------------------------
   console.log("Config");
@@ -57,17 +57,17 @@ async function main(): Promise<void> {
   else if (!appToken.startsWith("xapp-")) fail("SLACK_APP_TOKEN should start with xapp-");
   else pass("SLACK_APP_TOKEN present");
 
-  const allowed = (process.env.AGENTLINE_ALLOWED_USERS ?? "").trim();
+  const allowed = (process.env.CSM_ALLOWED_USERS ?? "").trim();
   if (!allowed) {
     fail(
-      "AGENTLINE_ALLOWED_USERS is empty — every message will be refused",
+      "CSM_ALLOWED_USERS is empty — every message will be refused",
       "Set it to your Slack member ID (profile → Copy member ID)",
     );
-  } else pass(`AGENTLINE_ALLOWED_USERS set (${allowed.split(/[,\s]+/).filter(Boolean).length} user(s))`);
+  } else pass(`CSM_ALLOWED_USERS set (${allowed.split(/[,\s]+/).filter(Boolean).length} user(s))`);
 
-  const cwd = process.env.AGENTLINE_CWD ?? process.cwd();
-  if (!existsSync(cwd)) fail(`AGENTLINE_CWD does not exist: ${cwd}`);
-  else pass(`AGENTLINE_CWD exists: ${cwd}`);
+  const cwd = process.env.CSM_CWD ?? process.cwd();
+  if (!existsSync(cwd)) fail(`CSM_CWD does not exist: ${cwd}`);
+  else pass(`CSM_CWD exists: ${cwd}`);
 
   // --- agent credentials --------------------------------------------------
   console.log("\nAgent credentials");
@@ -116,7 +116,7 @@ async function main(): Promise<void> {
         else {
           const why =
             scope === "commands"
-              ? "/agentline will not work"
+              ? "/csm will not work"
               : "image artifacts can't be uploaded";
           warn(`no ${scope} scope — ${why}`, "Add it to the manifest and reinstall");
         }

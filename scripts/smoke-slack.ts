@@ -48,7 +48,7 @@ async function main(): Promise<void> {
   // Root message the stream threads under, so the test stays tidy.
   const root = await client.chat.postMessage({
     channel,
-    text: "agentline smoke test",
+    text: "claude-slack-mirror smoke test",
   });
   const threadTs = root.ts as string;
   step("posted thread root");

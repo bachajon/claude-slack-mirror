@@ -2,7 +2,7 @@ import type { AnyBlock } from "@slack/types";
 import type { ApprovalRequest } from "../approval/registry.js";
 import { encodeApprovalValue } from "./encoding.js";
 
-export const APPROVAL_ACTION_ID = "agentline_approval";
+export const APPROVAL_ACTION_ID = "claude-slack-mirror_approval";
 
 const MAX_PREVIEW = 900;
 

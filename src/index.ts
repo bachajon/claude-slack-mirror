@@ -47,7 +47,7 @@ async function main(): Promise<void> {
   startControl();
   // eslint-disable-next-line no-console
   console.log(
-    `agentline running (Socket Mode). Agent cwd: ${config.cwd}\n` +
+    `claude-slack-mirror running (Socket Mode). Agent cwd: ${config.cwd}\n` +
       `Sessions shared with \`claude --resume\` in that directory.`,
   );
 }

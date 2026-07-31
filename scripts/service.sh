@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Manage agentline as a macOS launchd LaunchAgent — install / uninstall /
+# Manage claude-slack-mirror as a macOS launchd LaunchAgent — install / uninstall /
 # restart / status / logs. Generalized: nothing is hardcoded to a user or
 # machine. Paths, the node binary, and the TLS CA are detected at install time.
 #
@@ -9,21 +9,21 @@
 #   ./scripts/service.sh status      # is it loaded / running?
 #   ./scripts/service.sh logs        # tail its output
 #
-# Why a LaunchAgent (not a Daemon, not Docker): agentline tails the host's
+# Why a LaunchAgent (not a Daemon, not Docker): claude-slack-mirror tails the host's
 # ~/.claude transcripts and spawns the host `claude` CLI, which needs your
 # login keychain, env, and corp CA. A per-user LaunchAgent runs in your GUI
 # session where all of that is available; it restarts on crash (KeepAlive) and
 # at login (RunAtLoad).
 set -euo pipefail
 
-LABEL="${AGENTLINE_SERVICE_LABEL:-com.agentline.bot}"
+LABEL="${CSM_SERVICE_LABEL:-com.claude-slack-mirror}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UID_NUM="$(id -u)"
 DOMAIN="gui/${UID_NUM}"
 PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
 LOG_DIR="${HOME}/Library/Logs"
-OUT_LOG="${LOG_DIR}/agentline.out.log"
-ERR_LOG="${LOG_DIR}/agentline.err.log"
+OUT_LOG="${LOG_DIR}/csm.out.log"
+ERR_LOG="${LOG_DIR}/csm.err.log"
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -54,7 +54,7 @@ build_path() {
 # Emit <key>/<string> CA env entries only if a CA is configured, so this stays
 # generic for anyone without a corporate TLS-intercepting proxy.
 ca_env_block() {
-  local ca="${AGENTLINE_CA_BUNDLE:-${NODE_EXTRA_CA_CERTS:-}}"
+  local ca="${CSM_CA_BUNDLE:-${NODE_EXTRA_CA_CERTS:-}}"
   [ -z "${ca}" ] && return 0
   [ -f "${ca}" ] || die "CA bundle ${ca} does not exist"
   # node reads NODE_EXTRA_CA_CERTS; curl-based subprocesses (the token helper)

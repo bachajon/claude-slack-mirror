@@ -44,7 +44,7 @@ export interface RunResult {
 /**
  * Build the environment for the spawned agent.
  *
- * If agentline is launched from inside another Claude Code session (a terminal
+ * If claude-slack-mirror is launched from inside another Claude Code session (a terminal
  * running `claude`, an SDK host, a hook), that parent injects a large set of
  * session-scoped variables: auth and routing pointed at its own short-lived
  * endpoint, feature flags, model overrides. Inheriting them breaks the child

@@ -24,7 +24,7 @@ const envPath = resolve(process.cwd(), ".env");
 const operatorEnvKeys = readEnvFileKeys(envPath);
 if (existsSync(envPath)) loadEnvFile(envPath);
 
-const cwd = process.env.AGENTLINE_CWD ?? process.cwd();
+const cwd = process.env.CSM_CWD ?? process.cwd();
 
 /** Records what would have been rendered, instead of calling Slack. */
 class StubTimeline {
@@ -86,7 +86,7 @@ async function main(): Promise<void> {
     timeline as unknown as Timeline,
     {
       prompt:
-        "Use the Bash tool to run exactly: touch /tmp/agentline-smoke-ok && echo agentline-smoke-ok",
+        "Use the Bash tool to run exactly: touch /tmp/csm-smoke-ok && echo claude-slack-mirror-smoke-ok",
     },
   );
 
@@ -98,7 +98,7 @@ async function main(): Promise<void> {
     "task titles are tool names, not raw ids",
   );
   assert(
-    first.finalText.includes("agentline-smoke-ok") || timeline.texts.length > 0,
+    first.finalText.includes("claude-slack-mirror-smoke-ok") || timeline.texts.length > 0,
     "assistant produced text",
   );
 
@@ -119,7 +119,7 @@ async function main(): Promise<void> {
 
   assert(second.sessionId === first.sessionId, "resume kept the same session id");
   assert(
-    second.finalText.includes("agentline-smoke-ok"),
+    second.finalText.includes("claude-slack-mirror-smoke-ok"),
     `resumed session retained context (got: ${second.finalText.slice(0, 80)})`,
   );
 

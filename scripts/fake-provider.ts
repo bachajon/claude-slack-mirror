@@ -4,7 +4,7 @@
  * claim without any real provider credentials.
  *
  * Implements just enough of the Messages API — SSE streaming and
- * count_tokens — for `claude -p` (and therefore agentline) to complete a
+ * count_tokens — for `claude -p` (and therefore claude-slack-mirror) to complete a
  * text-only turn against it. Every reply contains FAKE-PROVIDER-OK plus the
  * model the client asked for, so a successful round trip is unambiguous.
  *

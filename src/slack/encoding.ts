@@ -5,7 +5,7 @@ import type { ApprovalDecision } from "../approval/registry.js";
  * other app's, and version them independently. Same shape OpenClaw uses
  * (`openclaw:approval:v1:`).
  */
-export const APPROVAL_VALUE_PREFIX = "agentline:approval:v1:";
+export const APPROVAL_VALUE_PREFIX = "claude-slack-mirror:approval:v1:";
 
 /** Slack rejects button `value` payloads longer than this. */
 export const SLACK_BUTTON_VALUE_MAX = 2000;

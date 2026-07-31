@@ -17,7 +17,7 @@ import { handleCommand, type ThreadOverrides, type CommandResult } from "./comma
 
 const { App, LogLevel } = bolt;
 
-const DEBUG = process.env.AGENTLINE_DEBUG === "1";
+const DEBUG = process.env.CSM_DEBUG === "1";
 
 /** Guards against a turn that generates a directory full of images. */
 const MAX_UPLOADS = 5;
@@ -39,7 +39,7 @@ export interface AttachResult {
   threadTs?: string;
 }
 
-export interface AgentlineApp {
+export interface SlackMirrorApp {
   app: InstanceType<typeof App>;
   /** Report messages that arrived while the service was down. */
   catchUp: () => Promise<void>;
@@ -67,7 +67,7 @@ function cardDetail(input: unknown): string | undefined {
   return undefined;
 }
 
-export function createApp(config: Config): AgentlineApp {
+export function createApp(config: Config): SlackMirrorApp {
   const app = new App({
     token: config.slackBotToken,
     appToken: config.slackAppToken,
@@ -210,8 +210,8 @@ export function createApp(config: Config): AgentlineApp {
     if (config.attachUser) return config.attachUser;
     if (config.allowedUsers.size === 1) return [...config.allowedUsers][0]!;
     throw new Error(
-      "Set AGENTLINE_ATTACH_USER to the Slack user id that attach threads should DM " +
-        "(more than one user is in AGENTLINE_ALLOWED_USERS, so it's ambiguous).",
+      "Set CSM_ATTACH_USER to the Slack user id that attach threads should DM " +
+        "(more than one user is in CSM_ALLOWED_USERS, so it's ambiguous).",
     );
   }
 
@@ -390,7 +390,7 @@ export function createApp(config: Config): AgentlineApp {
         thread_ts: e.thread_ts ?? e.ts,
         text:
           "Not authorized to use this agent. Add your Slack user ID to " +
-          "`AGENTLINE_ALLOWED_USERS` and restart.",
+          "`CSM_ALLOWED_USERS` and restart.",
       });
       return;
     }
@@ -590,7 +590,7 @@ export function createApp(config: Config): AgentlineApp {
   });
 
   /**
-   * `/agentline <subcommand>`.
+   * `/csm <subcommand>`.
    *
    * Slash command payloads carry `channel_id` but no `thread_ts`, so a slash
    * command cannot address a particular thread. Commands that are inherently
@@ -599,7 +599,7 @@ export function createApp(config: Config): AgentlineApp {
    * `stop` is accepted because "stop everything in this conversation" is
    * unambiguous enough to be useful in a hurry.
    */
-  app.command("/agentline", async ({ command, ack, respond }) => {
+  app.command("/csm", async ({ command, ack, respond }) => {
     await ack();
 
     if (!config.allowedUsers.has(command.user_id.toUpperCase())) {
@@ -631,9 +631,9 @@ export function createApp(config: Config): AgentlineApp {
       await respond({
         response_type: "ephemeral",
         text:
-          "*agentline*\n" +
-          "`/agentline sessions` — list recent sessions\n" +
-          "`/agentline stop` — stop anything running in this conversation\n\n" +
+          "*claude-slack-mirror*\n" +
+          "`/csm sessions` — list recent sessions\n" +
+          "`/csm stop` — stop anything running in this conversation\n\n" +
           "Thread-scoped commands must be sent as a *message inside the thread*, " +
           "because Slack doesn't tell a slash command which thread it was run in:\n" +
           "`unmirror` · `model <name>` · `mode <default|plan|acceptEdits>` · `project <path>` · `stop`\n\n" +
@@ -667,7 +667,7 @@ export function createApp(config: Config): AgentlineApp {
 
     await respond({
       response_type: "ephemeral",
-      text: `Unknown subcommand \`${verb}\`. Try \`/agentline help\`.`,
+      text: `Unknown subcommand \`${verb}\`. Try \`/csm help\`.`,
     });
   });
 

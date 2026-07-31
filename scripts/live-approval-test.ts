@@ -37,7 +37,7 @@ if (!channel || !notifyUserId) {
   process.exit(1);
 }
 
-const cwd = process.env.AGENTLINE_CWD ?? process.cwd();
+const cwd = process.env.CSM_CWD ?? process.cwd();
 
 async function main(): Promise<void> {
   const app = new App({
@@ -74,7 +74,7 @@ async function main(): Promise<void> {
 
   const root = await app.client.chat.postMessage({
     channel,
-    text: "agentline live approval test",
+    text: "claude-slack-mirror live approval test",
   });
   const threadTs = root.ts as string;
   const timeline = new Timeline(app.client, channel, threadTs);
@@ -98,13 +98,13 @@ async function main(): Promise<void> {
     timeline,
     {
       prompt:
-        "Use the Bash tool to run exactly: touch /tmp/agentline-live-ok && echo live-approval-ok",
+        "Use the Bash tool to run exactly: touch /tmp/csm-live-ok && echo live-approval-ok",
     },
   );
 
   await timeline.stop({ markdown: "_live approval test complete_" });
 
-  const ok = result.finalText.includes("live-approval-ok") || existsSync("/tmp/agentline-live-ok");
+  const ok = result.finalText.includes("live-approval-ok") || existsSync("/tmp/csm-live-ok");
   console.log(ok ? "RESULT pass — agent resumed after tap" : "RESULT fail — agent did not complete");
   console.log(`SESSION ${result.sessionId}`);
   await app.stop();

@@ -40,7 +40,7 @@ export interface CommandResult {
   prompt?: string;
 }
 
-const HELP = `*agentline commands*
+const HELP = `*claude-slack-mirror commands*
 
 \`help\` — this message
 \`sessions\` — list recent Claude sessions in this project
@@ -94,7 +94,7 @@ export async function handleCommand(
       return `${marker} \`${s.sessionId}\`\n   ${title} — ${formatAge(s.lastModified)}`;
     });
     return {
-      text: `*Recent sessions in* \`${ctx.cwd}\`\n\n${lines.join("\n")}\n\n_Use_ \`mirror <session-id>\` _to continue one here._`,
+      text: `*Recent sessions in* \`${ctx.cwd}\`\n\n${lines.join("\n")}\n\n_Attach one from the CLI with the_ \`attach-slack\` _skill._`,
     };
   }
 
@@ -134,7 +134,7 @@ export async function handleCommand(
     if (!existsSync(path)) {
       return {
         text:
-          `\`${path}\` doesn't exist here. If you run agentline in Docker, only ` +
+          `\`${path}\` doesn't exist here. If you run claude-slack-mirror in Docker, only ` +
           "mounted paths are reachable — add the project to docker-compose.yml volumes.",
       };
     }

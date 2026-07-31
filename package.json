@@ -1,10 +1,10 @@
 {
-  "name": "agentline",
+  "name": "claude-slack-mirror",
   "version": "0.1.0",
   "description": "Drive local Claude agent sessions from Slack agent timelines. Works with any inference backend, including Amazon Bedrock and Google Vertex AI.",
   "type": "module",
   "bin": {
-    "agentline": "./dist/index.js"
+    "claude-slack-mirror": "./dist/index.js"
   },
   "main": "./dist/index.js",
   "engines": {

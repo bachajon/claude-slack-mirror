@@ -95,7 +95,7 @@ import { join } from "node:path";
 
 console.log("\nsession store\n");
 {
-  const dir = mkdtempSync(join(tmpdir(), "agentline-store-"));
+  const dir = mkdtempSync(join(tmpdir(), "claude-slack-mirror-store-"));
   const store = new SessionStore(dir);
   await store.set("C1", "T1", "sess-1", "/proj");
   await store.setMirrored("C1", "T1", true);

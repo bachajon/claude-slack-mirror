@@ -1,6 +1,6 @@
 {
   "display_information": {
-    "name": "agentline",
+    "name": "Claude Slack Mirror",
     "description": "Drive your local Claude agent sessions from Slack.",
     "background_color": "#1a1a2e"
   },
@@ -11,13 +11,13 @@
       "messages_tab_read_only_enabled": false
     },
     "bot_user": {
-      "display_name": "agentline",
+      "display_name": "Claude Slack Mirror",
       "always_online": true
     },
     "slash_commands": [
       {
-        "command": "/agentline",
-        "description": "Control the agent: help, sessions, mirror, model, mode, stop",
+        "command": "/csm",
+        "description": "Control the agent: help, sessions, model, mode, stop",
         "usage_hint": "help",
         "should_escape": false
       }

@@ -86,9 +86,9 @@ export function readEnvFileKeys(path: string): Set<string> {
 }
 
 export function loadConfig(operatorEnvKeys = new Set<string>()): Config {
-  const cwd = expandHome(clean(process.env.AGENTLINE_CWD) ?? process.cwd());
+  const cwd = expandHome(clean(process.env.CSM_CWD) ?? process.cwd());
   if (!existsSync(cwd)) {
-    throw new Error(`AGENTLINE_CWD does not exist: ${cwd}`);
+    throw new Error(`CSM_CWD does not exist: ${cwd}`);
   }
 
   return {
@@ -105,12 +105,12 @@ export function loadConfig(operatorEnvKeys = new Set<string>()): Config {
     ),
     cwd,
     approvalTimeoutMs: Number(
-      clean(process.env.AGENTLINE_APPROVAL_TIMEOUT_MS) ?? 300_000,
+      clean(process.env.CSM_APPROVAL_TIMEOUT_MS) ?? 300_000,
     ),
-    stateDir: expandHome(clean(process.env.AGENTLINE_STATE_DIR) ?? "~/.agentline"),
-    allowedUsers: parseUserList(clean(process.env.AGENTLINE_ALLOWED_USERS)),
-    controlPort: Number(clean(process.env.AGENTLINE_CONTROL_PORT) ?? 4319),
-    attachUser: clean(process.env.AGENTLINE_ATTACH_USER)?.toUpperCase(),
+    stateDir: expandHome(clean(process.env.CSM_STATE_DIR) ?? "~/.claude-slack-mirror"),
+    allowedUsers: parseUserList(clean(process.env.CSM_ALLOWED_USERS)),
+    controlPort: Number(clean(process.env.CSM_CONTROL_PORT) ?? 4319),
+    attachUser: clean(process.env.CSM_ATTACH_USER)?.toUpperCase(),
   };
 }
 

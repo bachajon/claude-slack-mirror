@@ -1,7 +1,7 @@
 # Usage:
-#   AGENTLINE_PROJECT=/absolute/path/to/your/project docker compose up --build
+#   CSM_PROJECT=/absolute/path/to/your/project docker compose up --build
 #
-# AGENTLINE_PROJECT must be the SAME absolute path you use on the host.
+# CSM_PROJECT must be the SAME absolute path you use on the host.
 # Claude keys sessions by encoded working directory — /Users/you/src/app becomes
 # ~/.claude/projects/-Users-you-src-app/. Mounting the project somewhere else
 # inside the container (say /workspace) makes it write to a different key, and
@@ -9,7 +9,7 @@
 # the identical path is what keeps `claude --resume` working across both.
 
 services:
-  agentline:
+  claude-slack-mirror:
     build:
       context: .
       args:
@@ -21,8 +21,8 @@ services:
     env_file: .env
     environment:
       # Overrides whatever .env says, so the container path is authoritative.
-      AGENTLINE_CWD: ${AGENTLINE_PROJECT:?set AGENTLINE_PROJECT to your project's absolute path}
-    working_dir: ${AGENTLINE_PROJECT}
+      CSM_CWD: ${CSM_PROJECT:?set CSM_PROJECT to your project's absolute path}
+    working_dir: ${CSM_PROJECT}
     volumes:
       # Session store + settings. This links the container's sessions to the
       # ones the local CLI reads, and carries third-party inference config
@@ -38,9 +38,9 @@ services:
       - ${HOME}/.claude/projects:/home/agent/.claude/projects
       - ${HOME}/.claude/settings.json:/home/agent/.claude/settings.json:ro
       # The project itself, at the identical absolute path (see above).
-      - ${AGENTLINE_PROJECT}:${AGENTLINE_PROJECT}
+      - ${CSM_PROJECT}:${CSM_PROJECT}
       # Thread -> session mapping, so restarts don't orphan Slack threads.
-      - ${HOME}/.agentline:/home/agent/.agentline
+      - ${HOME}/.claude-slack-mirror:/home/agent/.claude-slack-mirror
     # Socket Mode is outbound-only: no ports to publish, nothing to expose.
     #
     # `always` rather than `unless-stopped`: this is a remote-control surface,

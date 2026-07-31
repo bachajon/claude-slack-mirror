@@ -3,7 +3,7 @@
 import { loadEnvFile } from "node:process";
 import { WebClient } from "@slack/web-api";
 
-loadEnvFile("/Users/user/git/agentline/.env");
+loadEnvFile("/Users/user/git/claude-slack-mirror/.env");
 const client = new WebClient(process.env.SLACK_BOT_TOKEN!);
 const channel = "REDACTED";
 

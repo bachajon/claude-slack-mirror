@@ -3,7 +3,7 @@ dist/
 *.log
 
 # Local state: thread -> session mappings
-.agentline/
+.claude-slack-mirror/
 
 # Secrets — never commit bot tokens
 .env

@@ -1,4 +1,4 @@
-# agentline
+# claude-slack-mirror
 
 Drive your **local** Claude agent sessions from a **Slack agent timeline** — and pick the same session back up in your terminal with `claude --resume`.
 
@@ -12,19 +12,19 @@ Built for people running Claude Code against a **third-party inference backend**
 
 Anthropic's own Remote Control (`/remote-control`) relays a local session to the Claude mobile app — but only over the first-party API (`api.anthropic.com`), not Bedrock/Vertex/Foundry. If your `claude` is pointed at Bedrock, that door is closed.
 
-Every existing open-source Slack bridge (afk-code, claude-threads, slack-claude-agent, OpenClaw's Slack channel) predates Slack's **agent timeline** API and simulates streaming with `chat.postMessage` + repeated `chat.update`. agentline uses the native `chat.startStream` / `appendStream` / `stopStream` path, so tool calls render as real **timeline task cards** and approvals as **Block Kit gates**.
+Every existing open-source Slack bridge (afk-code, claude-threads, slack-claude-agent, OpenClaw's Slack channel) predates Slack's **agent timeline** API and simulates streaming with `chat.postMessage` + repeated `chat.update`. claude-slack-mirror uses the native `chat.startStream` / `appendStream` / `stopStream` path, so tool calls render as real **timeline task cards** and approvals as **Block Kit gates**.
 
 ## How it works
 
 ```
-Slack DM thread  ──►  agentline (Socket Mode bot)  ──►  Claude Agent SDK  ──►  ~/.claude/projects/<cwd>/<session>.jsonl
+Slack DM thread  ──►  claude-slack-mirror (Socket Mode bot)  ──►  Claude Agent SDK  ──►  ~/.claude/projects/<cwd>/<session>.jsonl
     (your phone)          thread_ts ⇄ session_id            PreToolUse gate           (the SAME file `claude --resume` reads)
 ```
 
 - **Shared session store.** The Agent SDK writes to the same on-disk transcript as the Claude Code CLI. A turn you send from Slack lands in the same `<session-id>.jsonl`, so `claude --resume <id>` in that directory continues it, and vice versa.
-- **Thread ⇄ session mapping.** Each Slack DM thread binds to one Claude session id (`~/.agentline/threads.json`).
+- **Thread ⇄ session mapping.** Each Slack DM thread binds to one Claude session id (`~/.claude-slack-mirror/threads.json`).
 - **Approval gates.** Every tool call routes through a `canUseTool` callback that posts an *Allow once / Always allow / Deny* card to Slack and blocks until you tap one (or a timeout auto-denies, failing closed).
-- **Inference backend is inherited, not configured here.** agentline loads your `~/.claude/settings.json` (`settingSources: ["user","project","local"]`), so whatever backend `claude` uses, agentline uses too.
+- **Inference backend is inherited, not configured here.** claude-slack-mirror loads your `~/.claude/settings.json` (`settingSources: ["user","project","local"]`), so whatever backend `claude` uses, claude-slack-mirror uses too.
 
 ## Setup
 
@@ -35,7 +35,7 @@ Requires Node ≥ 20 and a working local `claude` install (interactive `claude -
 3. **Configure:**
    ```bash
    cp .env.example .env
-   # fill in SLACK_BOT_TOKEN, SLACK_APP_TOKEN, AGENTLINE_CWD
+   # fill in SLACK_BOT_TOKEN, SLACK_APP_TOKEN, CSM_CWD
    ```
 4. **Run:**
    ```bash
@@ -47,12 +47,12 @@ Requires Node ≥ 20 and a working local `claude` install (interactive `claude -
 
 ### Deployment (macOS)
 
-To keep agentline running across crashes, logout, and reboot, install it as a
+To keep claude-slack-mirror running across crashes, logout, and reboot, install it as a
 launchd LaunchAgent:
 
 ```bash
 npm run build
-npm run service install      # writes ~/Library/LaunchAgents/com.agentline.bot.plist and loads it
+npm run service install      # writes ~/Library/LaunchAgents/com.claude-slack-mirror.plist and loads it
 ```
 
 `RunAtLoad` starts it at login; `KeepAlive` restarts it on crash. The installer
@@ -63,7 +63,7 @@ with:
 ```bash
 npm run service status       # loaded? running? pid
 npm run service restart
-npm run service logs         # tail stdout/stderr (~/Library/Logs/agentline.*.log)
+npm run service logs         # tail stdout/stderr (~/Library/Logs/csm.*.log)
 npm run service uninstall
 ```
 
@@ -92,7 +92,7 @@ service gets `Not logged in · Please run /login`.
 
 ### Using any Anthropic-compatible endpoint
 
-Because agentline inherits whatever the spawned `claude` is configured with,
+Because claude-slack-mirror inherits whatever the spawned `claude` is configured with,
 a gateway or provider that speaks the Anthropic Messages API needs only two
 lines in `.env`:
 
@@ -114,14 +114,14 @@ npx tsx scripts/fake-provider.ts 8399
 ANTHROPIC_BASE_URL=http://localhost:8399 ANTHROPIC_AUTH_TOKEN=fake claude -p "hi"
 ```
 
-Verified against both the bare CLI and agentline's own runner. Caveat: the
+Verified against both the bare CLI and claude-slack-mirror's own runner. Caveat: the
 stub proves routing, not quality — tool-calling fidelity on third-party
 models varies, and the approval gate depends on well-formed `tool_use`
 blocks.
 
 ### Using Amazon Bedrock
 
-agentline sets no backend config of its own. Point your local `claude` at Bedrock first (either `claude` → `/setup-bedrock`, which writes to `~/.claude/settings.json`, or export `CLAUDE_CODE_USE_BEDROCK=1` + `AWS_REGION`), confirm `claude` works, then run agentline in that same environment.
+claude-slack-mirror sets no backend config of its own. Point your local `claude` at Bedrock first (either `claude` → `/setup-bedrock`, which writes to `~/.claude/settings.json`, or export `CLAUDE_CODE_USE_BEDROCK=1` + `AWS_REGION`), confirm `claude` works, then run claude-slack-mirror in that same environment.
 
 ## TODO — road to usable
 
@@ -175,7 +175,7 @@ intercepted by Slack itself (`/help` opens Slack's own help and never reaches
 the app). Patterns are anchored so prose is never swallowed: "help me debug
 this" is a prompt, `help` is a command.
 
-**`/agentline <subcommand>`** — a namespaced slash command, so it doesn't
+**`/csm <subcommand>`** — a namespaced slash command, so it doesn't
 collide with Slack's built-ins. Limited by design: a slash command payload
 carries `channel_id` but **no `thread_ts`**, so it cannot address a specific
 thread. `sessions` and `stop` work from it; `mirror`/`model`/`mode`/`project` are
@@ -193,7 +193,7 @@ of silently applying them to the wrong place.
       `auto`/`dontAsk` support was added by the agent itself, driven from a
       Slack thread — the first feature this project shipped through its own
       bridge.
-- [x] `/agentline` slash command for `help`, `sessions`, `stop` (see the
+- [x] `/csm` slash command for `help`, `sessions`, `stop` (see the
       thread-context limitation above).
 - [x] `compact` — summarizes the conversation to free context. Runs as a turn
       rather than a direct reply, because it is Claude Code's own slash
@@ -216,7 +216,7 @@ from your phone. The SDK exposes everything needed —
       `node scripts/attach.mjs`) makes a thread a two-way window on the current
       session: turns driven from the CLI or desktop app appear in Slack, and
       messages sent in Slack resume that same session. It runs from the session
-      you want mirrored (reading `CLAUDE_CODE_SESSION_ID`) and calls agentline's
+      you want mirrored (reading `CLAUDE_CODE_SESSION_ID`) and calls claude-slack-mirror's
       loopback control endpoint, which records the session's `cwd` so turns run
       where it lives and replays the last ~50 messages (configurable). A
       safeguard enforces one live thread per session (`--force` relocates it,
@@ -370,8 +370,8 @@ looks, and a resumed session still remembers the first turn.
 
 - **One machine.** Sessions resolve by encoded `cwd` on the local disk; this is inherently single-host. Reach it from your phone via Slack, which is the point.
 - **Single-writer.** Turns are serialized per thread. Don't drive the same session from a terminal and Slack simultaneously — the transcript has no locking.
-- **Blocks-in-stream is unverified.** Slack's docs say interactive blocks belong on `chat.stopStream`, but the SDK types accept a `blocks` chunk on `appendStream`. agentline currently closes the stream to render an approval card, then reopens — the segmented-stream approach. If mid-stream blocks prove reliable against the live API, this can be simplified.
-- **You supply your own credentials.** Per Anthropic's Agent SDK terms, third-party products may not offer claude.ai login; agentline uses whatever auth your local `claude` already has.
+- **Blocks-in-stream is unverified.** Slack's docs say interactive blocks belong on `chat.stopStream`, but the SDK types accept a `blocks` chunk on `appendStream`. claude-slack-mirror currently closes the stream to render an approval card, then reopens — the segmented-stream approach. If mid-stream blocks prove reliable against the live API, this can be simplified.
+- **You supply your own credentials.** Per Anthropic's Agent SDK terms, third-party products may not offer claude.ai login; claude-slack-mirror uses whatever auth your local `claude` already has.
 
 ## License
 

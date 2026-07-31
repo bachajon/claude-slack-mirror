@@ -20,7 +20,7 @@ into the PTY's stdin. Its commands are therefore *keystrokes*:
 | `/mode` | Shift+Tab |
 | `/compact` | types `/compact` |
 
-**agentline drives the Agent SDK.** There is no terminal and no keystrokes;
+**claude-slack-mirror drives the Agent SDK.** There is no terminal and no keystrokes;
 control happens through typed options and callbacks. So the parity question is
 never "add `/mode`" — it is "what is the SDK equivalent of the capability that
 `/mode` exposes." Several map cleanly (`permissionMode`, `model`), one has no
