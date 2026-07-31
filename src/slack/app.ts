@@ -256,6 +256,87 @@ export function createApp(config: Config): AgentlineApp {
     });
   });
 
+  /**
+   * `/agentline <subcommand>`.
+   *
+   * Slash command payloads carry `channel_id` but no `thread_ts`, so a slash
+   * command cannot address a particular thread. Commands that are inherently
+   * thread-scoped (attach, model, mode) therefore stay message-only, and this
+   * says so rather than silently applying them somewhere unexpected.
+   * `stop` is accepted because "stop everything in this conversation" is
+   * unambiguous enough to be useful in a hurry.
+   */
+  app.command("/agentline", async ({ command, ack, respond }) => {
+    await ack();
+
+    if (!config.allowedUsers.has(command.user_id.toUpperCase())) {
+      await respond({ response_type: "ephemeral", text: "You are not authorized to use this agent." });
+      return;
+    }
+
+    const text = command.text.trim();
+    const verb = text.split(/\s+/)[0]?.toLowerCase() ?? "";
+
+    if (verb === "stop") {
+      const inChannel = [...activeTurns.entries()].filter(([key]) =>
+        key.startsWith(`${command.channel_id}:`),
+      );
+      for (const [key, handle] of inChannel) {
+        handle.close();
+        approvals.denyAll(key);
+      }
+      await respond({
+        response_type: "ephemeral",
+        text: inChannel.length
+          ? `Stopped ${inChannel.length} running turn(s) in this conversation.`
+          : "Nothing is running here right now.",
+      });
+      return;
+    }
+
+    if (verb === "" || verb === "help") {
+      await respond({
+        response_type: "ephemeral",
+        text:
+          "*agentline*\n" +
+          "`/agentline sessions` — list recent sessions\n" +
+          "`/agentline stop` — stop anything running in this conversation\n\n" +
+          "Thread-scoped commands must be sent as a *message inside the thread*, " +
+          "because Slack doesn't tell a slash command which thread it was run in:\n" +
+          "`attach <session-id>` · `model <name>` · `mode <default|plan|acceptEdits>` · `stop`\n\n" +
+          "Anything else you type in a thread is sent to the agent as a prompt.",
+      });
+      return;
+    }
+
+    if (verb === "sessions") {
+      const result = await handleCommand("sessions", {
+        cwd: config.cwd,
+        overrides: {},
+        currentSessionId: async () => undefined,
+        attach: async () => {},
+      }).catch((error) => ({ text: `Failed: ${(error as Error).message}` }));
+      await respond({ response_type: "ephemeral", text: result?.text ?? "No sessions." });
+      return;
+    }
+
+    if (["attach", "model", "mode"].includes(verb)) {
+      await respond({
+        response_type: "ephemeral",
+        text:
+          `\`${verb}\` applies to one thread, and Slack doesn't include the thread ` +
+          "in a slash command. Send it as a message inside the thread instead — " +
+          `just type \`${text}\` there.`,
+      });
+      return;
+    }
+
+    await respond({
+      response_type: "ephemeral",
+      text: `Unknown subcommand \`${verb}\`. Try \`/agentline help\`.`,
+    });
+  });
+
   // Single handler for all three approval buttons; the decision is in `value`.
   app.action(
     { block_id: new RegExp(`^${APPROVAL_ACTION_ID}:`) },

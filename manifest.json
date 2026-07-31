@@ -14,6 +14,14 @@
       "display_name": "agentline",
       "always_online": true
     },
+    "slash_commands": [
+      {
+        "command": "/agentline",
+        "description": "Control the agent: help, sessions, attach, model, mode, stop",
+        "usage_hint": "help",
+        "should_escape": false
+      }
+    ],
     "agent_view": {
       "agent_description": "Runs coding tasks in your local project and streams the work back here."
     }
@@ -23,6 +31,7 @@
       "bot": [
         "assistant:write",
         "chat:write",
+        "commands",
         "im:history",
         "im:read",
         "im:write"
@@ -31,7 +40,10 @@
   },
   "settings": {
     "event_subscriptions": {
-      "bot_events": ["message.im", "app_home_opened"]
+      "bot_events": [
+        "message.im",
+        "app_home_opened"
+      ]
     },
     "interactivity": {
       "is_enabled": true
