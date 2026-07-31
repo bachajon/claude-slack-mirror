@@ -1,4 +1,6 @@
 import bolt from "@slack/bolt";
+import { readFile, stat } from "node:fs/promises";
+import { basename } from "node:path";
 import type { Config } from "../config.js";
 import { ApprovalRegistry } from "../approval/registry.js";
 import { SessionStore } from "../session/store.js";
@@ -11,6 +13,10 @@ import { handleCommand, type ThreadOverrides, type CommandResult } from "./comma
 const { App, LogLevel } = bolt;
 
 const DEBUG = process.env.AGENTLINE_DEBUG === "1";
+
+/** Guards against a turn that generates a directory full of images. */
+const MAX_UPLOADS = 5;
+const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 
 export interface AgentlineApp {
   app: InstanceType<typeof App>;
@@ -52,6 +58,8 @@ export function createApp(config: Config): AgentlineApp {
   /** In-flight turns, so a later message can abort one. */
   const activeTurns = new Map<string, { close: () => void }>();
   let shuttingDown = false;
+  /** Only nag about the upload scope once per process. */
+  let warnedMissingUploadScope = false;
 
   /** Threads currently blocked on a human decision. */
   const pendingApprovalThreads = new Set<string>();
@@ -249,6 +257,45 @@ export function createApp(config: Config): AgentlineApp {
         const footer = isNewSession
           ? `\n\n_Resume locally:_ \`cd ${turnCwd} && claude --resume ${result.sessionId}\``
           : undefined;
+
+        // Upload any images the agent produced. They're the one artifact a
+        // text transcript can't convey, and the reason afk-code special-cases
+        // images too.
+        for (const path of result.artifacts.slice(0, MAX_UPLOADS)) {
+          try {
+            const stats = await stat(path);
+            if (stats.size > MAX_UPLOAD_BYTES) {
+              console.log(`[upload] skipping ${path} (${stats.size} bytes)`);
+              continue;
+            }
+            await client.files.uploadV2({
+              channel_id: e.channel,
+              thread_ts: threadTs,
+              file: await readFile(path),
+              filename: basename(path),
+              initial_comment: `\`${path}\``,
+            });
+            console.log(`[upload] ${path}`);
+          } catch (error) {
+            // A missing or unreadable artifact shouldn't fail the turn.
+            const slackError = (error as { data?: { error?: string } })?.data?.error;
+            console.log(`[upload] failed for ${path}: ${slackError ?? (error as Error).message}`);
+            if (slackError === "missing_scope" && !warnedMissingUploadScope) {
+              // Say why once, rather than leaving images silently absent.
+              warnedMissingUploadScope = true;
+              await client.chat
+                .postMessage({
+                  channel: e.channel,
+                  thread_ts: threadTs,
+                  text:
+                    `The agent produced \`${basename(path)}\`, but I can't upload files ` +
+                    "without the `files:write` scope. Add it in the app manifest and " +
+                    "reinstall to see images here.",
+                })
+                .catch(() => {});
+            }
+          }
+        }
 
         const closing = result.interrupted
           ? { markdown: "_Interrupted._" }
