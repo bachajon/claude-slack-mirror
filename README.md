@@ -103,16 +103,24 @@ command set doesn't port directly — the capabilities do, via SDK options).
 - [x] **Fix `sessionKey: "pending"`** — always-allow is now keyed on the Slack
       thread, which is known upfront, rather than a session id that doesn't
       exist until the agent's first init message.
-- [ ] **Graceful shutdown** — deny pending approvals, close open streams.
+- [x] **Graceful shutdown** — SIGTERM/SIGINT refuse new turns, abort in-flight
+      ones, deny anything blocked on a human, then close the connection. A
+      second signal forces exit rather than hanging.
 
 ### M3 — Usability (needed by anyone who didn't build it)
 
-- [ ] `/help` — the interface is currently undiscoverable.
-- [ ] `/sessions` — list threads ↔ sessions; name them. (afk-code auto-selects
-      when only one exists)
-- [ ] `/model` — switch model per thread (SDK `model` option).
-- [ ] `/mode` — switch `permissionMode` (e.g. `plan` for read-only work).
-- [ ] `/compact` — long threads will otherwise exhaust context with no recourse.
+Commands are bare words, not Slack slash commands: a leading `/` is intercepted
+by Slack itself (`/help` opens Slack's help and never reaches the app), and
+real ones would need a manifest change plus reinstall. Every pattern is
+anchored so prose is never swallowed — "help me debug this" is a prompt.
+
+- [x] `help` — lists the commands.
+- [x] `sessions` — recent sessions for the project, with titles and ages,
+      marking the one this thread is bound to.
+- [x] `model <name>` — per-thread model override.
+- [x] `mode <default|plan|acceptEdits>` — per-thread permission mode, warning
+      that `acceptEdits` stops prompting for file edits.
+- [ ] `compact` — long threads will otherwise exhaust context with no recourse.
 - [ ] **Notification hygiene** — distinguish "needs you" from progress noise.
 
 ### M4 — Adopt an existing session
@@ -123,10 +131,11 @@ from your phone. The SDK exposes everything needed —
 `listSessions({dir})`, `getSessionInfo(id)`, `getSessionMessages(id, {limit, offset})`,
 `forkSession(id, {upToMessageId, title})`.
 
-- [ ] **Attach** an existing session id to a Slack thread. Cheap: write the
-      mapping into `threads.json` and the next turn resumes it. No data moves.
-- [ ] **`/sessions` picker** — list recent sessions for the agent's cwd with
-      title, last-modified, and size, so you can pick one without knowing UUIDs.
+- [x] **Attach** an existing session id to a Slack thread — `attach <id>`.
+      Verifies the id exists in the project first, since binding a bad one
+      would surface later as a confusingly-fresh session.
+- [x] **`sessions` picker** — lists recent sessions for the agent's cwd with
+      title and age, so you can pick one without knowing UUIDs.
 - [ ] **Fork-on-attach (default).** Driving a long session from Slack mutates
       it. `forkSession()` branches first so the original stays pristine; make
       this the default and require a flag to attach in place.
@@ -144,8 +153,11 @@ from your phone. The SDK exposes everything needed —
       `node_modules` is the wrong architecture), and the project mounts at its
       *identical absolute path* (sessions are keyed by encoded cwd, so mounting
       at `/workspace` silently forks the session store away from the host).
-- [ ] **Verify the container end to end** — build, run, confirm a session
-      created in-container is visible to `claude --resume` on the host.
+- [x] **Container verified** — builds, installs the `linux-arm64` SDK binary
+      (not the host's darwin one), runs as the host uid/gid, reads the host
+      session store through the mount at the matching encoded project key, and
+      connects to Slack. Still to confirm: a session *created* in-container
+      opening via `claude --resume` on the host.
 - [ ] **Narrower `~/.claude` mount.** Mounting the whole directory exposes every
       project's transcripts; scope it once settings-inheritance needs are clear.
 - [ ] **Non-root container user** with host uid mapping for clean file ownership.
