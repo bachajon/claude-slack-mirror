@@ -32,8 +32,6 @@ export interface CommandContext {
 export interface CommandResult {
   /** Message to post back, if the command answers directly. */
   text?: string;
-  /** Follow-up message posted after `text` (used to show session history). */
-  followUp?: string;
   /**
    * Prompt to run against the agent instead of replying. Used by commands
    * that are really instructions to Claude Code itself (`/compact`), which

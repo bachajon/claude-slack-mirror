@@ -1,5 +1,4 @@
 import { getSessionMessages } from "@anthropic-ai/claude-agent-sdk";
-import { MAX_TEXT_CHUNK } from "../slack/limits.js";
 
 /**
  * Render the tail of an existing session for posting into a Slack thread.
@@ -11,15 +10,7 @@ import { MAX_TEXT_CHUNK } from "../slack/limits.js";
  * off, not a transcript.
  */
 
-const DEFAULT_TURNS = 6;
 const MAX_LINE = 400;
-
-export interface BackfillOptions {
-  sessionId: string;
-  cwd: string;
-  /** How many recent user/assistant exchanges to include. */
-  turns?: number;
-}
 
 function oneLine(text: string, max = MAX_LINE): string {
   const collapsed = text.replace(/\s+/g, " ").trim();
@@ -82,47 +73,4 @@ export async function renderMessages(options: {
 
   const header = `*Replaying the last ${lines.length} message(s)* (of ${all.length} total)\n\n`;
   return `${header}${lines.join("\n")}`;
-}
-
-/**
- * Returns a Slack-ready summary of a session's recent activity, or null when
- * there's nothing worth showing.
- */
-export async function backfillSummary(options: BackfillOptions): Promise<string | null> {
-  const turns = options.turns ?? DEFAULT_TURNS;
-
-  // Read a bounded slice rather than the whole transcript.
-  const all = await getSessionMessages(options.sessionId, { dir: options.cwd });
-  if (all.length === 0) return null;
-
-  const recent = all.slice(-turns * 4); // rough: several blocks per exchange
-  const lines: string[] = [];
-
-  for (const entry of recent) {
-    const readable = readableText((entry as { message?: unknown }).message);
-    if (!readable) continue;
-
-    if (readable.role === "user") {
-      // Skip synthetic tool-result turns, which carry no human intent.
-      if (!readable.text) continue;
-      lines.push(`*You:* ${oneLine(readable.text)}`);
-    } else if (readable.role === "assistant") {
-      if (readable.text) lines.push(`*Claude:* ${oneLine(readable.text)}`);
-      else if (readable.tools.length) {
-        lines.push(`_ran ${[...new Set(readable.tools)].join(", ")}_`);
-      }
-    }
-  }
-
-  if (lines.length === 0) return null;
-
-  const kept = lines.slice(-turns * 2);
-  const header = `*Where this session left off* (${all.length} messages total, showing the last ${kept.length})\n\n`;
-  let body = kept.join("\n");
-
-  // Stay inside a single Slack message; the point is orientation, not volume.
-  const budget = MAX_TEXT_CHUNK - header.length - 40;
-  if (body.length > budget) body = `…\n${body.slice(body.length - budget)}`;
-
-  return `${header}${body}`;
 }

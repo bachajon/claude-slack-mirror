@@ -35,14 +35,20 @@ resolve_node() {
 # Build a PATH the agent will actually work under: launchd hands processes a
 # bare PATH, so node, claude, and the token helper must all be reachable.
 build_path() {
-  local node_dir claude_dir p
-  node_dir="$(dirname "$(resolve_node)")"
-  claude_dir="$(command -v claude >/dev/null 2>&1 && dirname "$(command -v claude)" || true)"
-  p="${node_dir}"
-  [ -n "${claude_dir}" ] && [ "${claude_dir}" != "${node_dir}" ] && p="${p}:${claude_dir}"
-  [ -d "${HOME}/bin" ] && p="${p}:${HOME}/bin"
-  [ -d "${HOME}/.bun/bin" ] && p="${p}:${HOME}/.bun/bin"
-  echo "${p}:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  local dir p="" seen=":"
+  # Prepend the dirs of node and claude, plus common tool locations, then the
+  # system defaults — de-duplicated so PATH stays clean.
+  for dir in \
+    "$(dirname "$(resolve_node)")" \
+    "$(command -v claude >/dev/null 2>&1 && dirname "$(command -v claude)" || true)" \
+    "${HOME}/bin" "${HOME}/.bun/bin" \
+    /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do
+    [ -z "${dir}" ] && continue
+    case "${seen}" in *":${dir}:"*) continue ;; esac
+    p="${p:+${p}:}${dir}"
+    seen="${seen}${dir}:"
+  done
+  echo "${p}"
 }
 
 # Emit <key>/<string> CA env entries only if a CA is configured, so this stays

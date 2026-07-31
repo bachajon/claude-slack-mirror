@@ -45,6 +45,34 @@ Requires Node ≥ 20 and a working local `claude` install (interactive `claude -
    ```
 5. Open the app's **Messages** tab in Slack and send it a task.
 
+### Deployment (macOS)
+
+To keep agentline running across crashes, logout, and reboot, install it as a
+launchd LaunchAgent:
+
+```bash
+npm run build
+npm run service install      # writes ~/Library/LaunchAgents/com.agentline.bot.plist and loads it
+```
+
+`RunAtLoad` starts it at login; `KeepAlive` restarts it on crash. The installer
+detects the repo, `node`, PATH, and TLS CA (`$NODE_EXTRA_CA_CERTS`) at install
+time — nothing is hardcoded, so the same command works on any machine. Manage it
+with:
+
+```bash
+npm run service status       # loaded? running? pid
+npm run service restart
+npm run service logs         # tail stdout/stderr (~/Library/Logs/agentline.*.log)
+npm run service uninstall
+```
+
+A LaunchAgent runs in your login session — which is what gives the spawned
+`claude` access to your keychain, environment, and corporate CA — so it starts
+at login rather than at the boot screen. That's the right trade-off for a
+personal machine; a headless always-on host would need auto-login or a root
+LaunchDaemon (which loses keychain access).
+
 ### Credentials
 
 The agent needs its own credentials — an interactive Claude Code login is not
@@ -184,13 +212,17 @@ from your phone. The SDK exposes everything needed —
 `listSessions({dir})`, `getSessionInfo(id)`, `getSessionMessages(id, {limit, offset})`,
 `forkSession(id, {upToMessageId, title})`.
 
-- [x] **`mirror <session-id>`** makes a thread a two-way window on a session:
-      turns driven from the CLI or desktop app appear in Slack, and messages
-      sent in Slack resume that same session. Searches all projects, since the
-      session you want is usually from elsewhere, and records its `cwd` so
-      turns run where the session lives. `unmirror` stops it.
-      Replaces the earlier `attach`, which only did the Slack→session
-      direction and so looked like it had done nothing.
+- [x] **CLI-initiated attach** — the `attach-slack` skill (or
+      `node scripts/attach.mjs`) makes a thread a two-way window on the current
+      session: turns driven from the CLI or desktop app appear in Slack, and
+      messages sent in Slack resume that same session. It runs from the session
+      you want mirrored (reading `CLAUDE_CODE_SESSION_ID`) and calls agentline's
+      loopback control endpoint, which records the session's `cwd` so turns run
+      where it lives and replays the last ~50 messages (configurable). A
+      safeguard enforces one live thread per session (`--force` relocates it,
+      `unmirror` stops it). Attach is deliberately *not* a Slack command —
+      letting the UI create threads made it trivial to spawn ones bound to
+      nothing, and to mirror one session into several threads at once.
 - [x] **`sessions` picker** — lists recent sessions for the agent's cwd with
       title and age, so you can pick one without knowing UUIDs.
 - [x] Own-turn deduplication — turns this service drives are already streamed
@@ -210,7 +242,7 @@ Two modes, because tool calls run wherever the SDK spawns `claude` — a
 process can't spawn across the container boundary (that would be a sandbox
 escape), so this is a real fork, not a config knob:
 
-- **Host mode** (`./scripts/install-launchd.sh`) — the service runs on the
+- **Host mode** (`npm run service install`) — the service runs on the
   Mac under launchd (restart on crash, start at login). Slack turns execute
   on the *actual system*: any path, macOS tools, host processes. The approval
   gate is the only barrier — this is remote control, treat it that way.
