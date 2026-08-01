@@ -8,6 +8,34 @@ Built for people running Claude Code against a **third-party inference backend**
 > gates (verified with real button taps), two-way session mirroring, Docker
 > deployment, offline catch-up. Single-operator by design. PRs welcome.
 
+## Features
+
+- 🧵 **Native Slack agent timeline** — real `chat.startStream`/`appendStream`/`stopStream`, not simulated `postMessage`+`update`.
+- 🛠️ **Live tool-call task cards** — every tool use renders as a timeline task card that advances `in_progress → complete/error` as the call runs.
+- 💭 **"Thinking" status card** — a ticking `🖥️ desktop · thinking · 12s` indicator fills the silent inference gaps, so a session driven elsewhere never looks dead.
+- ✅ **Three-way approval gates** — every tool call posts an *Allow once / Always allow / Deny* Block Kit card and blocks until you tap (timeout fails closed).
+- 🔒 **Command-scoped "always allow"** — approving `git status` grants `Bash(git)`, not all of `Bash`; anything with shell metacharacters stays one-time-only.
+- 🚦 **Session interlock** — `end_turn`-gated protection against Slack and the desktop clobbering one shared transcript. See [Session interlock](#session-interlock-slack--desktop).
+- 🔗 **Shared session store** — turns land in the same `<session>.jsonl` the CLI reads, so `claude --resume <id>` continues a Slack-driven session and vice versa.
+- 🔁 **Attach an existing session** — the `attach-slack` skill turns any live CLI/desktop session into a two-way Slack window (turns from either side appear; Slack replies resume it).
+- 👀 **Read-only mirror mode** — tail a session into a thread with only a Slack token, no model credentials; strictly weaker than driving.
+- 🌐 **Any Anthropic-compatible backend** — Bedrock, Vertex, or any custom gateway, inherited from your local `claude` config (the reason this exists).
+- 🧠 **Per-thread model** — `model <name>` overrides the model for one thread.
+- 🎚️ **Per-thread permission mode** — `mode <default|plan|acceptEdits|auto|dontAsk>`, with warnings where a mode weakens the gate.
+- 📁 **Multi-project threads** — `project <path>` runs a new thread's sessions in a different directory.
+- 🛑 **Interrupt a turn** — `stop` aborts a running turn, handled before the turn lock so it isn't queued behind the thing it cancels.
+- ♻️ **Compact** — `compact` summarizes the conversation to free context.
+- 📋 **Sessions picker** — `sessions` lists recent sessions with titles and ages, marking the one this thread is bound to.
+- 📜 **History backfill** — attaching replays a bounded summary of where the session left off (a window, never a multi-MB dump).
+- 🖼️ **Image output** — images the agent writes are uploaded to the thread (capped, images only).
+- 📨 **Offline catch-up** — messages that arrived while the service was down are reported on restart (reported, never auto-executed).
+- 🧹 **Graceful shutdown** — SIGTERM aborts in-flight turns, denies anything blocked on a human, and finalizes open cards so nothing is left stuck in-progress.
+- 👮 **Sender + approver allowlists** — who can drive, and who can tap a card, both gated and fail-closed.
+- 💬 **Two command surfaces** — bare in-thread words (`help`, anchored so prose isn't swallowed) and a namespaced `/csm` slash command.
+- 📤 **Robust delivery** — paragraph/line/word-boundary chunking, stream rollover near Slack's ceiling, a paced+retrying send queue, and a strip-markdown fallback.
+- 🚀 **launchd + 🐳 Docker deployment** — run as a macOS LaunchAgent (restart on crash, start at login) or fully sandboxed in a container.
+- 🩺 **`doctor` pre-flight** — validates config, credentials, Slack scopes, and the session store before first run.
+
 ## Why this exists
 
 Anthropic's own Remote Control (`/remote-control`) relays a local session to the Claude mobile app — but only over the first-party API (`api.anthropic.com`), not Bedrock/Vertex/Foundry. If your `claude` is pointed at Bedrock, that door is closed.
@@ -25,7 +53,90 @@ Slack DM thread  ──►  claude-slack-mirror (Socket Mode bot)  ──►  Cl
 - **Thread ⇄ session mapping.** Each Slack DM thread binds to one Claude session id (`~/.claude-slack-mirror/threads.json`).
 - **Approval gates.** Every tool call routes through a `canUseTool` callback that posts an *Allow once / Always allow / Deny* card to Slack and blocks until you tap one (or a timeout auto-denies, failing closed).
 - **Inference backend is inherited, not configured here.** claude-slack-mirror loads your `~/.claude/settings.json` (`settingSources: ["user","project","local"]`), so whatever backend `claude` uses, claude-slack-mirror uses too.
-- **Collision interlock (optional).** If you attach Slack to a session you also drive on the desktop, a hook-based lock stops the two from clobbering the shared transcript — it blocks a turn on a session the other surface is actively driving. See [Collisions & session locks](./docs/session-locks.md).
+- **Session interlock.** If you attach Slack to a session you also drive on the desktop, Slack defers a turn *only while the other surface is mid-turn* — otherwise it just takes the next turn. See [Session interlock](#session-interlock-slack--desktop) below and [Collisions & session locks](./docs/session-locks.md).
+
+## Session interlock (Slack ⇄ desktop)
+
+A Claude session is a single linear JSONL transcript
+(`~/.claude/projects/<encoded-cwd>/<session>.jsonl`), and it is **single-writer
+by design** — there is no OS-level lock on it. Every turn (from Slack, the CLI,
+or the desktop app) spawns a fresh subprocess that reads that file and appends.
+So if two surfaces append *at the same time*, they clobber each other's turn.
+
+The key realization: **two drivers only collide when both are mid-turn
+simultaneously.** When the other surface is idle, Slack can safely take the next
+turn — the desktop resumes the *same* session and picks up those turns the next
+time the human returns. Nothing needs to be evicted or killed. So the gate is on
+**activity, not presence**, and it needs two independent signals:
+
+**1. Presence — `conflict(sessionId, "slack")`** ([`src/session/lock.ts`](./src/session/lock.ts))
+Each active driver writes an advisory claim file per `(session, surface)`.
+`conflict()` returns a *live* claim held by a **different** surface (e.g. the
+desktop), or `null`. "Live" is decided by **PID liveness first** (is that
+process still running, and is it the same process — start-time checked to defeat
+PID reuse), with a generous 45-minute TTL only as a backstop. This answers *"is
+another surface attached to this session at all?"* — but not whether it's
+actively doing anything.
+
+**2. Activity — `midTurn(cwd, sessionId)`** ([`src/session/mirror.ts`](./src/session/mirror.ts))
+This reads the transcript to answer *"is a turn actually in flight right now?"*
+— and this is where `end_turn` comes in.
+
+### The `end_turn` signal
+
+Every assistant message in the transcript carries a `stop_reason`. `midTurn()`
+reads the last 64 KB of the JSONL, scans backward to the **last `assistant`
+message**, and reads its `stop_reason`:
+
+| Last assistant `stop_reason` | Meaning | `midTurn` |
+|------------------------------|---------|-----------|
+| `"end_turn"`                 | The turn finished cleanly — the model yielded the floor. | `false` (idle) |
+| `"tool_use"`                 | The model stopped to call a tool — still iterating. | `true` (busy) |
+| `null` / absent              | The message is still streaming — no stop reason written yet. | `true` (busy) |
+
+Three design choices make this reliable:
+
+- **Keyed on the last *assistant* message**, not the last line. A user prompt we
+  just appended (ours, about to start) does not make the session read as
+  mid-turn — otherwise Slack would deadlock against its own pending turn.
+- **Fails open.** Any read error (no transcript yet, unparseable tail, I/O
+  hiccup) returns `false` = "idle, allow". The interlock never wedges a turn on a
+  transient failure; the worst case degrades to today's behavior, not a hang.
+- **Reads only a 64 KB tail**, not the whole (often multi-MB) transcript. A
+  single assistant message larger than 64 KB would read as idle — an accepted
+  ceiling; widen `TAIL_BYTES` if it ever bites.
+
+### The gate
+
+In the Slack message handler ([`src/slack/app.ts`](./src/slack/app.ts)), before
+running a turn on an attached session:
+
+```ts
+const other = conflict(resumeSessionId, "slack");
+if (other && midTurn(turnCwd, resumeSessionId)) {
+  // Another surface is attached AND actively mid-turn → defer.
+  // "⏳ desktop is mid-turn on this session — send again once it's idle."
+  return;
+}
+// Otherwise: the session is idle → take the next turn.
+```
+
+So Slack defers **only** when the other surface is both present *and* mid-turn.
+The same `conflict() && midTurn()` pair drives the `🖥️ desktop · thinking`
+status card, so while you're waiting you can see the other surface is genuinely
+working.
+
+**No eviction.** An earlier design had a `takeover` command that `SIGTERM`ed the
+desktop's session process — but that popped a *"Claude Code process exited with
+code 143"* dialog on the desktop and was pointless, since the desktop just
+resumes the same session anyway. That kill is gone; `takeover` is now a
+no-op that explains the automatic model.
+
+**Known residual race.** If a human and Slack fire a turn within the same poll
+window while the session reads idle, they can still overlap. This is accepted as
+negligible for a single-operator tool — the interlock closes the common case
+(one surface visibly working while you message from the other), not a
+simultaneous double-send.
 
 ## Setup
 
@@ -124,217 +235,6 @@ blocks.
 
 claude-slack-mirror sets no backend config of its own. Point your local `claude` at Bedrock first (either `claude` → `/setup-bedrock`, which writes to `~/.claude/settings.json`, or export `CLAUDE_CODE_USE_BEDROCK=1` + `AWS_REGION`), confirm `claude` works, then run claude-slack-mirror in that same environment.
 
-## TODO — road to usable
-
-Derived from reading the source of the two closest prior projects; see
-[docs/comparison.md](./docs/comparison.md) for the full analysis and the
-architectural caveat (afk-code drives a PTY and sends *keystrokes*, so its
-command set doesn't port directly — the capabilities do, via SDK options).
-
-### M1 — Reliable delivery (blocks everyday use) — **done**
-
-- [x] **Chunk outgoing text**, splitting on paragraph → line → word boundaries
-      and keeping markdown code fences balanced across the split.
-- [x] **Roll over to a new stream message** near Slack's per-message ceiling.
-      This was the actual bug: a single 3,500-char append is fine, but a stream
-      dies with `msg_too_long` once its *cumulative* content passes ~12,000
-      chars — so chunking alone never fixed it. Measured with
-      `scripts/probe-limits.ts`; verified by delivering a 21,959-char payload.
-- [x] **Send queue with pacing + retry** — serialized sends, 120ms spacing,
-      retry on rate limits (honoring `Retry-After`) and transient 5xx, while
-      failing fast on malformed requests that would fail identically on retry.
-- [x] **Truncate oversized tool output** in task-card details.
-- [x] **Markdown fallback** — a markup-related rejection is retried once with
-      formatting stripped, so an answer degrades instead of vanishing.
-
-### M2 — Control (needed to run it unattended)
-
-- [x] **Interrupt a running turn.** Send `stop` (or interrupt/cancel/abort) in
-      the thread. Handled *before* the turn lock is taken — a running turn holds
-      that lock, so a queued stop would only be read after the thing it was
-      meant to stop had finished. Uses the SDK's `query.close()`; `interrupt()`
-      needs streaming-input mode, which we don't use yet.
-      Verified: a `sleep 45` turn aborts in ~6s without completing.
-- [x] **Scope "Always allow" to a command, not a whole tool.** Approving
-      `git status` now grants `Bash(git)`, not all of `Bash`. Commands
-      containing shell metacharacters get no scope at all and stay
-      one-time-approval only — `ls; rm -rf /` must never be remembered as
-      "always allow ls". The button is hidden when no safe scope exists.
-- [x] **Fix `sessionKey: "pending"`** — always-allow is now keyed on the Slack
-      thread, which is known upfront, rather than a session id that doesn't
-      exist until the agent's first init message.
-- [x] **Graceful shutdown** — SIGTERM/SIGINT refuse new turns, abort in-flight
-      ones, deny anything blocked on a human, then close the connection. A
-      second signal forces exit rather than hanging.
-
-### M3 — Usability (needed by anyone who didn't build it)
-
-Two surfaces, because neither covers everything:
-
-**In-thread messages** — bare words, no leading `/`. A leading slash is
-intercepted by Slack itself (`/help` opens Slack's own help and never reaches
-the app). Patterns are anchored so prose is never swallowed: "help me debug
-this" is a prompt, `help` is a command.
-
-**`/csm <subcommand>`** — a namespaced slash command, so it doesn't
-collide with Slack's built-ins. Limited by design: a slash command payload
-carries `channel_id` but **no `thread_ts`**, so it cannot address a specific
-thread. `sessions` and `stop` work from it; `mirror`/`model`/`mode`/`project` are
-thread-scoped and stay message-only, with the slash command saying so instead
-of silently applying them to the wrong place.
-
-- [x] `help` — lists the commands.
-- [x] `sessions` — recent sessions for the project, with titles and ages,
-      marking the one this thread is bound to.
-- [x] `model <name>` — per-thread model override.
-- [x] `mode <default|plan|acceptEdits|auto|dontAsk>` — per-thread permission
-      mode, with warnings where a mode weakens the Slack gate (`acceptEdits`
-      auto-approves file edits; `auto` hands most decisions to a model
-      classifier). `bypassPermissions` is deliberately not offered. The
-      `auto`/`dontAsk` support was added by the agent itself, driven from a
-      Slack thread — the first feature this project shipped through its own
-      bridge.
-- [x] `/csm` slash command for `help`, `sessions`, `stop` (see the
-      thread-context limitation above).
-- [x] `compact` — summarizes the conversation to free context. Runs as a turn
-      rather than a direct reply, because it is Claude Code's own slash
-      command; the reply confirms when a compaction boundary was emitted.
-- [x] **Notification hygiene** — approvals @-mention you (a threaded card
-      alone may not raise a phone push); routine progress and completions do
-      not. Slack has no per-message `disable_notification` equivalent to the
-      one afk-code uses on Telegram, so mention discipline is the available
-      lever.
-
-### M4 — Adopt an existing session
-
-Today a Slack thread can only start a *new* session. The common real case is
-the opposite: you already have a long session on disk and want to continue it
-from your phone. The SDK exposes everything needed —
-`listSessions({dir})`, `getSessionInfo(id)`, `getSessionMessages(id, {limit, offset})`,
-`forkSession(id, {upToMessageId, title})`.
-
-- [x] **CLI-initiated attach** — the `attach-slack` skill (or
-      `node scripts/attach.mjs`) makes a thread a two-way window on the current
-      session: turns driven from the CLI or desktop app appear in Slack, and
-      messages sent in Slack resume that same session. It runs from the session
-      you want mirrored (reading `CLAUDE_CODE_SESSION_ID`) and calls claude-slack-mirror's
-      loopback control endpoint, which records the session's `cwd` so turns run
-      where it lives and replays the last ~50 messages (configurable). A
-      safeguard enforces one live thread per session (`--force` relocates it,
-      `unmirror` stops it). Attach is deliberately *not* a Slack command —
-      letting the UI create threads made it trivial to spawn ones bound to
-      nothing, and to mirror one session into several threads at once.
-- [x] **`sessions` picker** — lists recent sessions for the agent's cwd with
-      title and age, so you can pick one without knowing UUIDs.
-- [x] Own-turn deduplication — turns this service drives are already streamed
-      live by the timeline, so the tail skips entries it wrote (`sdk-ts`)
-      rather than posting everything twice.
-- [x] **Backfill history into the thread** — `mirror` follows up with a
-      summary of where the session left off. Deliberately a window, never a
-      dump: sessions routinely reach megabytes (the one this was built in hit
-      4.6MB), which is orders of magnitude past Slack's limits and would bury
-      the thread anyway. Tool results are omitted as machine-facing noise.
-      Verified against that 4.6MB session: 1,250 messages rendered to 676
-      characters.
-
-### M5 — Deployment
-
-Two modes, because tool calls run wherever the SDK spawns `claude` — a
-process can't spawn across the container boundary (that would be a sandbox
-escape), so this is a real fork, not a config knob:
-
-- **Host mode** (`npm run service install`) — the service runs on the
-  Mac under launchd (restart on crash, start at login). Slack turns execute
-  on the *actual system*: any path, macOS tools, host processes. The approval
-  gate is the only barrier — this is remote control, treat it that way.
-- **Docker mode** (`docker compose up`) — turns execute inside the container:
-  Linux tools, mounted paths only. A deliberate sandbox for phone-approved
-  commands, at the cost of not really driving the machine (a thread whose
-  session lives outside the mounts sees an almost-empty directory).
-
-The middle option — Slack plumbing in Docker, execution on the host — was
-considered and rejected: it requires a privileged host daemon taking commands
-from the container, at which point the dangerous part runs on the host anyway
-and the container only adds an RPC layer.
-
-
-- [x] **Dockerized** — `Dockerfile`, `.dockerignore`, `docker-compose.yml`.
-      Two non-obvious constraints are handled: dependencies install *inside*
-      the image (the SDK's native binary is per-platform, so a host
-      `node_modules` is the wrong architecture), and the project mounts at its
-      *identical absolute path* (sessions are keyed by encoded cwd, so mounting
-      at `/workspace` silently forks the session store away from the host).
-- [x] **Container verified** — builds, installs the `linux-arm64` SDK binary
-      (not the host's darwin one), runs as the host uid/gid, reads the host
-      session store through the mount at the matching encoded project key, and
-      connects to Slack. Still to confirm: a session *created* in-container
-      opening via `claude --resume` on the host.
-- [x] **Narrower `~/.claude` mount** — mounts `projects/` (writable, the
-      transcript store) and `settings.json` (read-only, for backend
-      inheritance) instead of the whole directory, which also holds shell
-      snapshots, plugin state, and history.
-- [x] **Non-root container user** — the image accepts UID/GID build args, guards
-      against collisions with the base image's existing ids, and runs as you, so
-      files the agent writes into the mounts aren't root-owned. Verified with
-      `id` in the running container.
-
-### M6 — Reach
-
-- [x] **Image output** — images the agent writes are uploaded to the thread
-      with their path as the caption. Images only: uploading every touched file
-      would push source content into Slack for no reason. Capped at 5 files and
-      8MB each. Requires the `files:write` scope; without it the thread says so
-      once rather than silently dropping the image.
-- [x] **`doctor`** (`npm run doctor`) validates config, credentials, Slack
-      scopes, and the session store before first run. Every failure hit during
-      development was a config problem that surfaced late and confusingly — a
-      missing `im:history` scope as total silence, an unauthenticated agent as
-      a hang, an inherited proxy as ConnectionRefused. All checkable in seconds.
-- [x] **Read-only mirror mode** (`scripts/mirror.ts`) — tails a session
-      transcript into a Slack thread and relays new turns. Never spawns the
-      agent and needs no model credentials at all, only a Slack token, so
-      watching a run is a strictly weaker capability than driving one: nothing
-      in this path can execute anything. Verified running with every
-      Claude/Anthropic variable stripped from the environment.
-- [x] **Offline catch-up.** Slack documents no delivery guarantee for a
-      disconnected Socket Mode app, so on startup every known thread is
-      reconciled against `conversations.replies` and any messages that arrived
-      while the service was down are reported. They are deliberately *not*
-      executed — silently running instructions queued at an unknown earlier
-      time, with shell access, after the repo may have changed, is not a safe
-      default. Verified by rewinding a thread marker and restarting.
-- [x] **In-flight approvals across a restart** — denied on shutdown so the
-      agent is never left blocked, and the thread is told the turn was
-      interrupted and whether it was waiting on you. Re-offering them isn't
-      possible: the pending tool call lives in the agent process that shutdown
-      terminates, so there is nothing left to approve.
-- [x] ~~`app_context_changed` handling~~ — settled as out of scope: it reports
-      which Slack channel/thread you're *viewing*, which only matters for an
-      assistant that answers questions about Slack content. That's the Slack
-      MCP direction this project deliberately declined; the agent works on
-      code, not on your workspace.
-- [x] **Multi-project threads** — `project <path>` sets the working directory
-      for a fresh thread's sessions (refused once a session exists, since a
-      session's directory is fixed for its lifetime). Validated in the process
-      that runs the agent, so under Docker it reflects what's actually
-      mounted. `mirror` continues to follow a session to its own directory
-      regardless.
-
-### Done
-
-- [x] Sender authorization — an allowlist gates who can drive the agent, failing
-      closed. (OpenClaw: `group-policy.ts`)
-- [x] Approver authorization — anyone who can see a card could otherwise tap it.
-      (OpenClaw: `approval-auth.ts`)
-- [x] Native `agent_view` timeline with task cards — every peer predates this API
-      and simulates streaming with `postMessage` + repeated `update`.
-- [x] Three-way approval gate (allow-once / always-allow / deny), verified
-      end to end with a live button tap.
-- [x] Shared session store — a thread maps to a real session id and prints its
-      own `claude --resume` command.
-- [x] Third-party inference by construction (Bedrock/Vertex/Mantle), the
-      differentiator neither peer offers.
-
 ## Testing
 
 Two smoke scripts cover the layers independently, so neither needs a human in
@@ -370,7 +270,7 @@ looks, and a resumed session still remembers the first turn.
   "Allow once" for `Bash` until this is tightened.
 
 - **One machine.** Sessions resolve by encoded `cwd` on the local disk; this is inherently single-host. Reach it from your phone via Slack, which is the point.
-- **Single-writer.** Turns are serialized per thread. Driving the *same* session from a terminal/desktop and Slack at once would race the transcript (it has no OS-level lock). An optional hook-based interlock detects this and blocks the second driver — see [Collisions & session locks](./docs/session-locks.md).
+- **Single-writer.** Turns are serialized per thread. Driving the *same* session from a terminal/desktop and Slack at once would race the transcript (it has no OS-level lock). A hook-based interlock detects this and defers a Slack turn only while the other surface is mid-turn (`end_turn`-gated) — see [Session interlock](#session-interlock-slack--desktop).
 - **Blocks-in-stream is unverified.** Slack's docs say interactive blocks belong on `chat.stopStream`, but the SDK types accept a `blocks` chunk on `appendStream`. claude-slack-mirror currently closes the stream to render an approval card, then reopens — the segmented-stream approach. If mid-stream blocks prove reliable against the live API, this can be simplified.
 - **You supply your own credentials.** Per Anthropic's Agent SDK terms, third-party products may not offer claude.ai login; claude-slack-mirror uses whatever auth your local `claude` already has.
 
