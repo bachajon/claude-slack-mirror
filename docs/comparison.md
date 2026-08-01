@@ -1,5 +1,11 @@
 # Feature comparison
 
+> **Historical snapshot.** This was written early as a gap analysis to plan the
+> build order. Many items it lists as missing have since shipped (interrupt,
+> image output, chunking + send queue, `sessions`/`model`/`mode`/`compact`,
+> scoped always-allow, `doctor`). Read it for the architectural reasoning, not as
+> current status — see [`../README.md`](../README.md) for what exists today.
+
 How this project compares to the two closest prior implementations, and what
 that implies for what to build next.
 

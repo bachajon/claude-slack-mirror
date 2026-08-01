@@ -103,17 +103,35 @@ The bot holds its claim only for the **duration of a turn** (acquired when the
 turn starts, released when it ends). Between Slack turns the session is free for
 the desktop. Since the clobber is a concurrent-*write* race and Slack turns are
 short, per-turn exclusion is sufficient. The desktop's claim, by contrast, lives
-as long as its tab is open — so **while your desktop tab is open on session S, the
-Slack thread for S is read-only.**
+as long as its tab is open — but see the two-signal gate below: an *open* tab
+alone doesn't stop Slack, only an *actively mid-turn* one does.
 
-### Desktop wins: Slack is read-only while a desktop session is live
+### The bot's gate: activity-based, not presence-based
 
-Slack never interrupts the desktop. When a Slack message arrives for a session
-another surface is live on, the bot **refuses the turn and posts a read-only
-notice** instead of running (`src/slack/app.ts`, the `conflict()` gate). The
-thread still mirrors — you can watch — but it won't drive. Once the desktop app
-closes and the session's claim is gone (released on `SessionEnd`, or reaped when
-its pid dies / the backstop TTL lapses), the next Slack message drives normally.
+> **Two enforcement paths, two policies.** The `check` **hook** above blocks on
+> *presence* (`conflict()` alone). The **bot's own gate** described here is
+> stricter about when it defers: it also checks *activity* (`midTurn()`). They can
+> disagree — the hook may block a turn on an idle-but-open tab that the bot's gate
+> would have allowed.
+
+Two drivers only corrupt the transcript when **both are mid-turn at the same
+time**. So when a Slack message arrives for a session another surface is attached
+to, the bot defers **only if** that surface holds a live claim (`conflict()`)
+**and** is actively mid-turn (`midTurn()` — the shared transcript's last
+assistant message has *not* reached `end_turn`). See
+[the README's Session interlock section](../README.md#session-interlock-slack--desktop)
+for the `end_turn` details.
+
+- **Other surface mid-turn** → the bot posts a `⏳ … is mid-turn … send again once
+  it's idle` notice and doesn't run (`src/slack/app.ts`). Nothing is killed — the
+  old SIGTERM `takeover` eviction was removed.
+- **Other surface idle (or absent)** → the bot **takes the next turn**. The
+  desktop resumes the same session and picks up those turns when the human
+  returns. An open-but-idle desktop tab does **not** make the Slack thread
+  read-only.
+
+The thread also mirrors throughout, and shows a `🖥️ <surface> · thinking` card
+while the other surface is the one driving.
 
 ## Install
 
