@@ -269,6 +269,51 @@ export function userQuestionBlocks(
 }
 
 /**
+ * Title + optional detail for a background task's timeline card.
+ *
+ * Background tasks (sub-agents, workflows, monitors, shell commands) are
+ * surfaced in Claude's "Background tasks" panel. This mirrors them as Slack
+ * timeline task cards alongside the normal tool-use cards, giving the same
+ * insight the Claude desktop UI provides.
+ */
+export function bgTaskCard(task: {
+  description: string;
+  subagent_type?: string;
+  task_type?: string;
+  workflow_name?: string;
+}): { title: string; details?: string } {
+  const { description, subagent_type, task_type, workflow_name } = task;
+
+  if (workflow_name) {
+    return {
+      title: `Workflow: ${oneLine(workflow_name)}`,
+      details: description ? oneLine(description) : undefined,
+    };
+  }
+
+  if (subagent_type) {
+    return {
+      title: `Agent: ${oneLine(subagent_type)}`,
+      details: description ? oneLine(description) : undefined,
+    };
+  }
+
+  const typeLabel =
+    task_type === "shell"
+      ? "Shell"
+      : task_type === "monitor"
+        ? "Monitor"
+        : task_type === "workflow" || task_type === "local_workflow"
+          ? "Workflow"
+          : task_type
+            ? `${task_type.charAt(0).toUpperCase()}${task_type.slice(1)}`
+            : "Task";
+
+  const title = description ? `${typeLabel}: ${oneLine(description)}` : typeLabel;
+  return { title };
+}
+
+/**
  * Replacement blocks once a decision is made, so the buttons never dangle.
  * (OpenClaw does the same via chat.update on the original message.)
  */
