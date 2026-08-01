@@ -753,25 +753,26 @@ export function createApp(config: Config): SlackMirrorApp {
       // An adopted session may live in another project; run turns where it lives.
       const turnCwd = binding?.cwd || threadOverrides.cwd || config.cwd;
 
-      // Read-only interlock: while the desktop app (or any other surface) is
-      // live on this session, driving from Slack would clobber the shared
-      // transcript. The thread stays read-only — it still mirrors, but a
-      // message won't run a turn — until that surface closes. See
-      // docs/session-locks.md.
+      // Interlock: two drivers clobber the shared transcript only when both are
+      // mid-turn at once. So we defer *only* while the other surface (desktop)
+      // is actively mid-turn; when it's idle (last assistant message reached
+      // end_turn) we just take the next turn. The desktop resumes the same
+      // session and picks up our turns when the human returns — no eviction,
+      // nothing killed. See docs/session-locks.md.
       if (resumeSessionId) {
         const other = conflict(resumeSessionId, "slack");
-        if (other) {
+        if (other && midTurn(turnCwd, resumeSessionId)) {
           await client.chat.postMessage({
             channel: e.channel,
             thread_ts: threadTs,
             text: e.user
-              ? `<@${e.user}> 🔒 read-only — this session is live on ${other.surface}. Close it, or send \`takeover\` to evict it, to drive from Slack.`
-              : `🔒 read-only — this session is live on ${other.surface}. Close it, or send \`takeover\` to evict it, to drive from Slack.`,
+              ? `<@${e.user}> ⏳ ${other.surface} is mid-turn on this session — send again once it's idle and I'll drive it.`
+              : `⏳ ${other.surface} is mid-turn on this session — send again once it's idle and I'll drive it.`,
           });
           await client.assistant.threads
             .setStatus({ channel_id: e.channel, thread_ts: threadTs, status: "" })
             .catch(() => {});
-          console.log(`[lock] read-only: ${other.surface} pid ${other.pid} holds ${resumeSessionId}`);
+          console.log(`[lock] deferring: ${other.surface} pid ${other.pid} mid-turn on ${resumeSessionId}`);
           return;
         }
       }

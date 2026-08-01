@@ -1,6 +1,5 @@
 import { listSessions } from "@anthropic-ai/claude-agent-sdk";
 import { existsSync } from "node:fs";
-import { conflict, release } from "../session/lock.js";
 
 /**
  * Text commands.
@@ -46,7 +45,6 @@ const HELP = `*claude-slack-mirror commands*
 \`help\` — this message
 \`sessions\` — list recent Claude sessions in this project
 \`unmirror\` — stop mirroring an attached session in this thread
-\`takeover\` — evict another surface (e.g. desktop) holding this session so you can drive it from Slack
 \`model <opus|sonnet|haiku|…>\` — set the model for this thread
 \`mode <default|plan|acceptEdits|auto|dontAsk>\` — set the permission mode
 \`project <path>\` — work in a different directory (new threads only)
@@ -122,34 +120,16 @@ export async function handleCommand(
   }
 
   if (/^take[\s-]?over$/i.test(input)) {
-    const sessionId = await ctx.currentSessionId();
-    if (!sessionId) {
-      return { text: "No session is attached to this thread — nothing to take over." };
-    }
-    const other = conflict(sessionId, "slack");
-    if (!other) {
-      return { text: "Nothing to take over — no other surface is live on this session." };
-    }
-    // Per-session eviction: SIGTERM only this session's process, sparing every
-    // sibling session under the same desktop app. It exits gracefully (its
-    // SessionEnd hook releases the claim). See docs/session-locks.md.
-    try {
-      process.kill(other.pid, "SIGTERM");
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ESRCH") {
-        return { text: `Couldn't take over: ${(e as Error).message}` };
-      }
-      // ESRCH: it already exited; fall through to clear its stale claim.
-    }
-    // Clear its claim now so the next prompt isn't gated on the other surface's
-    // async shutdown. We just SIGTERM'd that exact pid, so removing its record
-    // is safe. ponytail: conflict() already ignores the dead pid; this only
-    // closes the race where the process hasn't finished exiting yet.
-    release(sessionId, { surface: other.surface, pid: other.pid });
+    // Takeover used to SIGTERM the desktop's session process — but that popped
+    // an error dialog there ("exited with code 143") and was pointless, since
+    // the desktop just resumes the same session. Driving is now gated on
+    // end_turn instead: I take the next turn whenever the session is idle and
+    // only wait while the other surface is mid-turn. Nothing to evict.
     return {
       text:
-        `Took over from ${other.surface} (pid ${other.pid}). Send your prompt to drive from Slack.\n` +
-        `⚠️ That ${other.surface} tab is now stale — refreshing or prompting it reopens the same session and risks a clobber.`,
+        "Takeover isn't needed anymore — I automatically drive this session " +
+        "whenever it's idle, and only wait while the other surface is mid-turn. " +
+        "Nothing gets killed; just send your prompt.",
     };
   }
 
