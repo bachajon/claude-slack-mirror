@@ -1,7 +1,7 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApprovalRegistry } from "../approval/registry.js";
-import { approvalBlocks, userQuestionBlocks } from "../slack/blocks.js";
+import { approvalBlocks, userQuestionBlocks, taskCard } from "../slack/blocks.js";
 import type { Timeline } from "../slack/timeline.js";
 
 export interface RunnerDeps {
@@ -67,38 +67,6 @@ function agentEnv(operatorEnvKeys: Set<string>): Record<string, string> {
     env[key] = value;
   }
   return env;
-}
-
-const MAX_CARD_DETAIL = 120;
-
-/**
- * A short, human-readable line for a tool card: the command for Bash, the
- * path for file tools, the pattern for search. Never a raw id or a JSON dump.
- */
-function cardDetail(toolName: string, input: unknown): string | undefined {
-  if (!input || typeof input !== "object") return undefined;
-  const r = input as Record<string, unknown>;
-
-  const pick = (...keys: string[]): string | undefined => {
-    for (const key of keys) {
-      const value = r[key];
-      if (typeof value === "string" && value.trim()) return value.trim();
-    }
-    return undefined;
-  };
-
-  const detail =
-    pick("command", "file_path", "path", "pattern", "query", "url", "description") ??
-    // Fall back to the first short string field rather than dumping JSON.
-    Object.values(r).find(
-      (v): v is string => typeof v === "string" && v.length <= MAX_CARD_DETAIL,
-    );
-
-  if (!detail) return undefined;
-  const oneLine = detail.replace(/\s+/g, " ").trim();
-  return oneLine.length <= MAX_CARD_DETAIL
-    ? oneLine
-    : `${oneLine.slice(0, MAX_CARD_DETAIL - 1)}…`;
 }
 
 /**
@@ -226,10 +194,7 @@ export async function runTurn(
           ) {
             artifacts.add(path);
           }
-          const card = {
-            title: block.name,
-            details: cardDetail(block.name, block.input),
-          };
+          const card = taskCard(block.name, block.input);
           taskCards.set(block.id, card);
           await timeline.task({ id: block.id, ...card, status: "in_progress" });
         }

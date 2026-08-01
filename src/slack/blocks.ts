@@ -34,6 +34,45 @@ function truncate(text: string, max = MAX_PREVIEW): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 
+const MAX_CARD_DETAIL = 120;
+
+function oneLine(text: string): string {
+  const s = text.replace(/\s+/g, " ").trim();
+  return s.length <= MAX_CARD_DETAIL ? s : `${s.slice(0, MAX_CARD_DETAIL - 1)}…`;
+}
+
+/**
+ * Title + optional detail for a tool's timeline card.
+ *
+ * The tool name alone ("Bash") makes a useless header, so the title is the
+ * human action label prefixed with the tool name — "Bash: push to origin".
+ * The label is the `description` Claude attaches to a Bash call, else the
+ * command / path / pattern itself. The raw command still shows on the detail
+ * line, but is never duplicated into the title.
+ */
+export function taskCard(
+  toolName: string,
+  input: unknown,
+): { title: string; details?: string } {
+  const r = input && typeof input === "object" ? (input as Record<string, unknown>) : {};
+  const pick = (...keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = r[key];
+      if (typeof value === "string" && value.trim()) return value.trim();
+    }
+    return undefined;
+  };
+  const description = pick("description");
+  const detail =
+    pick("command", "file_path", "path", "pattern", "query", "url") ??
+    // Fall back to the first short string field rather than dumping JSON.
+    Object.values(r).find((v): v is string => typeof v === "string" && v.length <= MAX_CARD_DETAIL);
+  const label = description ?? detail;
+  const title = label ? `${toolName}: ${oneLine(label)}` : toolName;
+  const details = detail && oneLine(detail) !== oneLine(label ?? "") ? oneLine(detail) : undefined;
+  return { title, details };
+}
+
 /**
  * Approval card. The buttons carry the decision in their `value`, so a single
  * action handler can resolve any pending approval without server-side lookup

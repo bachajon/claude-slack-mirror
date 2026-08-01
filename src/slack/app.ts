@@ -13,7 +13,7 @@ import { chunkText } from "./limits.js";
 import { runTurn } from "../session/runner.js";
 import { Timeline } from "./timeline.js";
 import { decodeApprovalValue, APPROVAL_VALUE_PREFIX } from "./encoding.js";
-import { APPROVAL_ACTION_ID, resolvedApprovalBlocks } from "./blocks.js";
+import { APPROVAL_ACTION_ID, resolvedApprovalBlocks, taskCard } from "./blocks.js";
 import { handleCommand, type ThreadOverrides, type CommandResult } from "./commands.js";
 
 const { App, LogLevel } = bolt;
@@ -55,17 +55,6 @@ export interface SlackMirrorApp {
    * thread shows a turn that never finishes.
    */
   shutdown: () => Promise<void>;
-}
-
-/** One readable line describing a tool call, as the runner does for its own. */
-function cardDetail(input: unknown): string | undefined {
-  if (!input || typeof input !== "object") return undefined;
-  const r = input as Record<string, unknown>;
-  for (const key of ["command", "file_path", "path", "pattern", "query", "url", "description"]) {
-    const value = r[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return undefined;
 }
 
 /** The fields of a Slack file object we actually read. */
@@ -216,7 +205,7 @@ export function createApp(config: Config): SlackMirrorApp {
             await timeline.text(entry.text);
           }
           for (const tool of entry.toolUses) {
-            const card = { title: tool.name, details: cardDetail(tool.input) };
+            const card = taskCard(tool.name, tool.input);
             cards.set(tool.id, card);
             await timeline.task({ id: tool.id, ...card, status: "in_progress" });
           }
