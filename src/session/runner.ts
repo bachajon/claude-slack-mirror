@@ -3,6 +3,8 @@ import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApprovalRegistry } from "../approval/registry.js";
 import { approvalBlocks, userQuestionBlocks, taskCard } from "../slack/blocks.js";
 import type { Timeline } from "../slack/timeline.js";
+import { acquire, release, conflict } from "./lock.js";
+import { midTurn } from "./mirror.js";
 
 export interface RunnerDeps {
   cwd: string;
@@ -119,25 +121,36 @@ export async function runTurn(
 
     console.log(`[gate] awaiting Slack approval for ${toolName} (id=${request.id})`);
     await deps.postApproval(blocks);
-    const { decision: resolvedDecision, userAnswer } = await decision;
-    console.log(`[gate] ${toolName} -> ${resolvedDecision}`);
+    const { decision: resolvedDecision, userAnswer, answers, timedOut } = await decision;
+    console.log(`[gate] ${toolName} -> ${resolvedDecision}${timedOut ? " (timeout)" : ""}`);
 
     if (resolvedDecision === "deny") {
-      return {
-        behavior: "deny",
-        message: "The operator denied this action in Slack.",
-      };
+      // A timeout is not a denial — say so, or Claude reads a plain "no one
+      // answered" as an active rejection. For a timed-out question, tell it to
+      // stop waiting and continue rather than re-asking into the void.
+      const message = !timedOut
+        ? "The operator denied this action in Slack."
+        : toolName === "AskUserQuestion"
+          ? "No answer was given in Slack within the time limit. Do not re-ask; proceed with a sensible default or continue in plain text."
+          : "No response in Slack within the time limit; treating as not approved.";
+      return { behavior: "deny", message };
     }
 
-    // For AskUserQuestion, pass the selected option back to Claude as the
-    // tool answer so it knows what the user chose.
-    if (toolName === "AskUserQuestion" && userAnswer) {
-      const input = toolInput as { questions?: { question: string }[] };
-      const answers: Record<string, string> = {};
-      if (input.questions?.length) {
-        answers[input.questions[0].question] = userAnswer;
+    // For AskUserQuestion, pass the selected options back to Claude as the tool
+    // answer so it knows what the user chose. Multi-question calls arrive with a
+    // complete answers map; single-question (incl. free-text) with one label.
+    if (toolName === "AskUserQuestion") {
+      if (answers && Object.keys(answers).length > 0) {
+        return { behavior: "allow", updatedInput: { ...toolInput, answers } };
       }
-      return { behavior: "allow", updatedInput: { ...toolInput, answers } };
+      if (userAnswer) {
+        const input = toolInput as { questions?: { question: string }[] };
+        const map: Record<string, string> = {};
+        if (input.questions?.length) {
+          map[input.questions[0].question] = userAnswer;
+        }
+        return { behavior: "allow", updatedInput: { ...toolInput, answers: map } };
+      }
     }
 
     return { behavior: "allow", updatedInput: toolInput };
@@ -157,11 +170,31 @@ export async function runTurn(
       settingSources: ["user", "project", "local"],
       permissionMode: deps.permissionMode ?? "default",
       ...(deps.model ? { model: deps.model } : {}),
-      env: agentEnv(deps.operatorEnvKeys),
+      // CSM_SURFACE tags this session as Slack-driven so the session-lock hook
+      // (running inside every session via user settings) can tell it apart from
+      // a desktop/terminal driver. See docs/session-locks.md.
+      env: { ...agentEnv(deps.operatorEnvKeys), CSM_SURFACE: "slack" },
       ...(input.resumeSessionId ? { resume: input.resumeSessionId } : {}),
       canUseTool,
     },
   });
+
+  // Register this turn as the live Slack driver of the session, so a desktop
+  // session on the same id sees us and its hook blocks. Belt-and-suspenders to
+  // the settings.json hook: this fires even if the SDK doesn't run lifecycle
+  // hooks for a programmatic query. Keyed on our own pid, released below.
+  if (sessionId) {
+    // A desktop claim is whole-session (held while a tab is merely open), so
+    // presence alone would cry clobber over an idle tab. Only a turn actually
+    // in flight on the transcript is a real clobber risk — take turns freely.
+    const other = conflict(sessionId, "slack");
+    if (other && midTurn(deps.cwd, sessionId)) {
+      console.warn(
+        `[lock] session ${sessionId} is mid-turn on "${other.surface}" (pid ${other.pid}) — transcript clobber risk`,
+      );
+    }
+    acquire(sessionId, { surface: "slack", pid: process.pid, cwd: deps.cwd });
+  }
 
   deps.onQuery?.({
     close: () => {
@@ -170,19 +203,60 @@ export async function runTurn(
     },
   });
 
+  // A live "working" indicator for the whole turn. Slack's assistant
+  // setStatus("is thinking…") only renders in the Assistant pane, not in a
+  // normal channel/DM thread, so during inference gaps (notably the long pause
+  // before the final message) a normal thread shows nothing — you can't tell
+  // "thinking" from "waiting for you". This in-stream task card is the portable
+  // signal: in_progress = working, complete = your turn.
+  // ponytail: one persistent card; if the extra spinner next to an in-progress
+  // tool card bugs you, toggle it off on tool start / back on at tool_result.
+  const STATUS_ID = "csm:status";
+  const startedAt = Date.now();
+  let outTokens = 0;
+  let phase = "thinking";
+  const fmtDur = (ms: number) => {
+    const s = Math.round(ms / 1000);
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  };
+  const fmtTok = (n: number) => (n < 1000 ? `${n}` : `${(n / 1000).toFixed(1)}k`);
+  const status = (state: "in_progress" | "complete") =>
+    timeline
+      .task({
+        id: STATUS_ID,
+        title:
+          `${state === "complete" ? "done" : phase} · ` +
+          `${fmtDur(Date.now() - startedAt)} · ${fmtTok(outTokens)} tok`,
+        status: state,
+      })
+      .catch(() => {});
+
+  // Tick the elapsed time during silent inference gaps so a normal thread shows
+  // the turn is alive (Slack's assistant setStatus only renders in the
+  // Assistant pane). 4s is well under any rate concern (Timeline paces at 120ms)
+  // and coarse enough not to compete with streamed content.
+  let ticker: ReturnType<typeof setInterval> | undefined;
   try {
+    await status("in_progress");
+    ticker = setInterval(() => void status("in_progress"), 4000);
     for await (const message of response) {
     // Capture the session id as early as it's available.
     if (message.type === "system" && message.subtype === "init") {
       sessionId = message.session_id;
+      // A brand-new session's id isn't known until now; claim it here too.
+      acquire(sessionId, { surface: "slack", pid: process.pid, cwd: deps.cwd });
     }
 
     if (message.type === "assistant") {
+      outTokens += message.message.usage?.output_tokens ?? 0;
       for (const block of message.message.content) {
         if (block.type === "text") {
+          phase = "responding";
           finalText += block.text;
           await timeline.text(block.text);
         } else if (block.type === "tool_use") {
+          phase = `running ${block.name}`;
+          void status("in_progress");
           // Images the agent writes are invisible in a text transcript, so
           // collect them for upload. Only images: uploading every touched file
           // would leak source content into Slack unnecessarily.
@@ -215,6 +289,8 @@ export async function runTurn(
               ...card,
               status: block.is_error ? "error" : "complete",
             });
+            phase = "thinking";
+            void status("in_progress");
           }
         }
       }
@@ -228,6 +304,14 @@ export async function runTurn(
     // close() tears down the stream mid-iteration; that surfaces as an error
     // here and is expected, not a failure worth propagating.
     if (!interrupted) throw error;
+  } finally {
+    // Resolve the working indicator before app.ts closes the stream — a card
+    // left in_progress would spin forever on the finalized message.
+    if (ticker) clearInterval(ticker);
+    await status("complete");
+    // Release our claim so a desktop/terminal can drive the session between
+    // Slack turns. Scoped to the turn on purpose (per-turn interlock).
+    if (sessionId) release(sessionId, { surface: "slack", pid: process.pid });
   }
 
   return { sessionId, finalText, interrupted, compacted, artifacts: [...artifacts] };

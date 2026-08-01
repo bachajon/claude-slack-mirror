@@ -15,6 +15,8 @@ export interface ApprovalPayload {
   decision: ApprovalDecision;
   /** For AskUserQuestion: the option label the user selected. */
   userAnswer?: string;
+  /** For multi-question AskUserQuestion: which question this answer is for. */
+  questionIndex?: number;
 }
 
 function isApprovalDecision(value: unknown): value is ApprovalDecision {
@@ -51,7 +53,7 @@ export function decodeApprovalValue(value: unknown): ApprovalPayload | null {
   }
 
   if (typeof parsed !== "object" || parsed === null) return null;
-  const { approvalId, decision, userAnswer } = parsed as Record<string, unknown>;
+  const { approvalId, decision, userAnswer, questionIndex } = parsed as Record<string, unknown>;
 
   if (typeof approvalId !== "string" || approvalId.length === 0) return null;
   if (!isApprovalDecision(decision)) return null;
@@ -62,5 +64,6 @@ export function decodeApprovalValue(value: unknown): ApprovalPayload | null {
     approvalId,
     decision,
     ...(typeof userAnswer === "string" ? { userAnswer } : {}),
+    ...(typeof questionIndex === "number" ? { questionIndex } : {}),
   };
 }

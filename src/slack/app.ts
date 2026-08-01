@@ -7,13 +7,19 @@ import { tmpdir, homedir } from "node:os";
 import type { Config } from "../config.js";
 import { ApprovalRegistry } from "../approval/registry.js";
 import { SessionStore } from "../session/store.js";
-import { SessionMirror } from "../session/mirror.js";
+import { SessionMirror, midTurn } from "../session/mirror.js";
 import { renderMessages } from "../session/backfill.js";
 import { chunkText } from "./limits.js";
 import { runTurn } from "../session/runner.js";
+import { conflict } from "../session/lock.js";
 import { Timeline } from "./timeline.js";
 import { decodeApprovalValue, APPROVAL_VALUE_PREFIX } from "./encoding.js";
-import { APPROVAL_ACTION_ID, resolvedApprovalBlocks, taskCard } from "./blocks.js";
+import {
+  APPROVAL_ACTION_ID,
+  resolvedApprovalBlocks,
+  taskCard,
+  userQuestionBlocks,
+} from "./blocks.js";
 import { handleCommand, type ThreadOverrides, type CommandResult } from "./commands.js";
 
 const { App, LogLevel } = bolt;
@@ -180,12 +186,54 @@ export function createApp(config: Config): SlackMirrorApp {
       idle.unref?.();
     };
 
+    // "Still working" indicator for a session driven elsewhere (usually the
+    // desktop app). A file-tailer sees nothing during the other surface's
+    // silent inference; midTurn() reads the transcript tail to tell working
+    // from idle, and the mirror's poll tick drives a ticking status card.
+    // ponytail: elapsed is measured from when the poll first saw the turn
+    // (±pollMs), and the initial pre-first-token gap reads idle by design
+    // (midTurn keys on the last assistant message). Good enough for "is it
+    // alive"; the long pre-final-message gap — the one that looked dead — is
+    // covered because the last assistant message is still a tool_use there.
+    const DESKTOP_STATUS_ID = "csm:desktop";
+    let statusOpen = false;
+    let turnStartedAt = 0;
+    const fmtDur = (ms: number) => {
+      const s = Math.round(ms / 1000);
+      return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+    };
+
     const mirror = new SessionMirror({
       sessionId,
       cwd: sessionCwd,
       // Turns we drive are already streamed live by the timeline; relaying
       // them again from the transcript would duplicate every reply.
       skipOwnTurns: true,
+      onTick: async () => {
+        // Only when a *different* surface (desktop/terminal) is driving — never
+        // for our own Slack turns, which the runner's own status card covers.
+        const foreign = conflict(sessionId, "slack");
+        if (foreign && midTurn(sessionCwd, sessionId)) {
+          if (!statusOpen) {
+            turnStartedAt = Date.now();
+            statusOpen = true;
+          }
+          if (!timeline) timeline = new Timeline(app.client, channel, threadTs);
+          touch(); // keep the stream open while the other surface works
+          await timeline
+            .task({
+              id: DESKTOP_STATUS_ID,
+              title: `🖥️ ${foreign.surface} · thinking · ${fmtDur(Date.now() - turnStartedAt)}`,
+              status: "in_progress",
+            })
+            .catch(() => {});
+        } else if (statusOpen) {
+          statusOpen = false;
+          await timeline
+            ?.task({ id: DESKTOP_STATUS_ID, title: "🖥️ desktop · done", status: "complete" })
+            .catch(() => {});
+        }
+      },
       onEntry: async (entry) => {
         try {
           // A user prompt starts a new exchange: close the previous stream so
@@ -543,7 +591,19 @@ export function createApp(config: Config): SlackMirrorApp {
     // run BEFORE the turn lock: the turn that asked still holds that lock,
     // blocked inside canUseTool, so a queued message would never be read.
     const pendingQuestion = approvals.pendingQuestion(lockKey);
-    if (pendingQuestion && files.length === 0 && e.text?.trim()) {
+    const pendingQuestionCount =
+      (pendingQuestion?.toolInput as { questions?: unknown[] } | undefined)?.questions?.length ?? 0;
+    // Free text can only answer a single-question call — it can't say which of
+    // several questions it targets. Multi-question calls must use the buttons.
+    if (pendingQuestion && pendingQuestionCount > 1 && files.length === 0 && e.text?.trim()) {
+      await client.chat.postMessage({
+        channel: e.channel,
+        thread_ts: threadTs,
+        text: "This has multiple questions — tap an option button on each to answer.",
+      });
+      return;
+    }
+    if (pendingQuestion && pendingQuestionCount === 1 && files.length === 0 && e.text?.trim()) {
       const answer = e.text.trim();
       const request = approvals.resolve(pendingQuestion.id, "allow-once", answer);
       if (request) {
@@ -646,17 +706,38 @@ export function createApp(config: Config): SlackMirrorApp {
     console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
 
     await withThreadLock(lockKey, async () => {
-      await client.assistant.threads.setStatus({
-        channel_id: e.channel,
-        thread_ts: threadTs,
-        status: "is thinking…",
-      });
+      await client.assistant.threads
+        .setStatus({ channel_id: e.channel, thread_ts: threadTs, status: "is thinking…" })
+        .catch(() => {}); // Assistant-pane only; a no-op/error in a plain thread must not abort the turn
 
       const timeline = new Timeline(client, e.channel, threadTs);
       const binding = await sessions.get(e.channel, threadTs);
       const resumeSessionId = binding?.sessionId;
       // An adopted session may live in another project; run turns where it lives.
       const turnCwd = binding?.cwd || threadOverrides.cwd || config.cwd;
+
+      // Read-only interlock: while the desktop app (or any other surface) is
+      // live on this session, driving from Slack would clobber the shared
+      // transcript. The thread stays read-only — it still mirrors, but a
+      // message won't run a turn — until that surface closes. See
+      // docs/session-locks.md.
+      if (resumeSessionId) {
+        const other = conflict(resumeSessionId, "slack");
+        if (other) {
+          await client.chat.postMessage({
+            channel: e.channel,
+            thread_ts: threadTs,
+            text: e.user
+              ? `<@${e.user}> 🔒 read-only — this session is live on ${other.surface}. Close it, or send \`takeover\` to evict it, to drive from Slack.`
+              : `🔒 read-only — this session is live on ${other.surface}. Close it, or send \`takeover\` to evict it, to drive from Slack.`,
+          });
+          await client.assistant.threads
+            .setStatus({ channel_id: e.channel, thread_ts: threadTs, status: "" })
+            .catch(() => {});
+          console.log(`[lock] read-only: ${other.surface} pid ${other.pid} holds ${resumeSessionId}`);
+          return;
+        }
+      }
 
       const postApproval = async (blocks: Parameters<typeof timeline.blocks>[0]) => {
         pendingApprovalThreads.add(lockKey);
@@ -880,6 +961,45 @@ export function createApp(config: Config): SlackMirrorApp {
         return;
       }
 
+      const userId = (body as { user?: { id?: string } }).user?.id;
+      const message = body as { message?: { ts?: string }; channel?: { id?: string } };
+
+      // Multi-question AskUserQuestion: one click answers one question. Record
+      // it and re-render; only finalize once every question is answered.
+      if (typeof payload.questionIndex === "number" && payload.userAnswer !== undefined) {
+        const result = approvals.answerQuestion(
+          payload.approvalId,
+          payload.questionIndex,
+          payload.userAnswer,
+        );
+        if (!result) {
+          await respond({
+            replace_original: false,
+            response_type: "ephemeral",
+            text: "That approval already expired or was handled.",
+          });
+          return;
+        }
+        if (message.channel?.id && message.message?.ts) {
+          const questions =
+            (result.request.toolInput as { questions?: { question: string }[] }).questions ?? [];
+          const byQuestion: Record<string, string> = {};
+          for (const [i, a] of Object.entries(result.indexAnswers)) {
+            const q = questions[Number(i)];
+            if (q) byQuestion[q.question] = a;
+          }
+          await client.chat.update({
+            channel: message.channel.id,
+            ts: message.message.ts,
+            text: result.complete ? "Answered" : "Answering…",
+            blocks: (result.complete
+              ? resolvedApprovalBlocks(result.request, "allow-once", userId, undefined, byQuestion)
+              : userQuestionBlocks(result.request, undefined, result.indexAnswers)) as never,
+          });
+        }
+        return;
+      }
+
       const request = approvals.resolve(payload.approvalId, payload.decision, payload.userAnswer);
       if (!request) {
         // Already resolved or expired — leave a note, don't reopen the gate.
@@ -891,8 +1011,6 @@ export function createApp(config: Config): SlackMirrorApp {
         return;
       }
 
-      const userId = (body as { user?: { id?: string } }).user?.id;
-      const message = (body as { message?: { ts?: string }; channel?: { id?: string } });
       if (message.channel?.id && message.message?.ts) {
         await client.chat.update({
           channel: message.channel.id,

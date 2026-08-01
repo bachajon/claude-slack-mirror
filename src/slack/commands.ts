@@ -1,5 +1,6 @@
 import { listSessions } from "@anthropic-ai/claude-agent-sdk";
 import { existsSync } from "node:fs";
+import { conflict, release } from "../session/lock.js";
 
 /**
  * Text commands.
@@ -45,6 +46,7 @@ const HELP = `*claude-slack-mirror commands*
 \`help\` — this message
 \`sessions\` — list recent Claude sessions in this project
 \`unmirror\` — stop mirroring an attached session in this thread
+\`takeover\` — evict another surface (e.g. desktop) holding this session so you can drive it from Slack
 \`model <opus|sonnet|haiku|…>\` — set the model for this thread
 \`mode <default|plan|acceptEdits|auto|dontAsk>\` — set the permission mode
 \`project <path>\` — work in a different directory (new threads only)
@@ -116,6 +118,38 @@ export async function handleCommand(
       text: ctx.stopMirror()
         ? "Stopped mirroring."
         : "Nothing is being mirrored in this thread.",
+    };
+  }
+
+  if (/^take[\s-]?over$/i.test(input)) {
+    const sessionId = await ctx.currentSessionId();
+    if (!sessionId) {
+      return { text: "No session is attached to this thread — nothing to take over." };
+    }
+    const other = conflict(sessionId, "slack");
+    if (!other) {
+      return { text: "Nothing to take over — no other surface is live on this session." };
+    }
+    // Per-session eviction: SIGTERM only this session's process, sparing every
+    // sibling session under the same desktop app. It exits gracefully (its
+    // SessionEnd hook releases the claim). See docs/session-locks.md.
+    try {
+      process.kill(other.pid, "SIGTERM");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ESRCH") {
+        return { text: `Couldn't take over: ${(e as Error).message}` };
+      }
+      // ESRCH: it already exited; fall through to clear its stale claim.
+    }
+    // Clear its claim now so the next prompt isn't gated on the other surface's
+    // async shutdown. We just SIGTERM'd that exact pid, so removing its record
+    // is safe. ponytail: conflict() already ignores the dead pid; this only
+    // closes the race where the process hasn't finished exiting yet.
+    release(sessionId, { surface: other.surface, pid: other.pid });
+    return {
+      text:
+        `Took over from ${other.surface} (pid ${other.pid}). Send your prompt to drive from Slack.\n` +
+        `⚠️ That ${other.surface} tab is now stale — refreshing or prompting it reopens the same session and risks a clobber.`,
     };
   }
 

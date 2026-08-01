@@ -14,6 +14,17 @@ export type ApprovalDecision = "allow-once" | "allow-always" | "deny";
 export interface ApprovalResult {
   decision: ApprovalDecision;
   userAnswer?: string;
+  /**
+   * For multi-question `AskUserQuestion`, the full set of answers keyed by
+   * question text, populated only once every question has been answered.
+   */
+  answers?: Record<string, string>;
+  /**
+   * True when the request expired unanswered rather than being explicitly
+   * denied. Both fail closed, but the distinction lets the caller tell Claude
+   * the truth — "no one answered in time" vs "the operator denied this".
+   */
+  timedOut?: boolean;
 }
 
 export interface ApprovalRequest {
@@ -71,6 +82,8 @@ interface PendingEntry {
   request: ApprovalRequest;
   settle: (result: ApprovalResult) => void;
   timer: NodeJS.Timeout;
+  /** Accumulated answers by question index, for multi-question calls. */
+  answers: Map<number, string>;
 }
 
 /**
@@ -119,7 +132,7 @@ export class ApprovalRegistry {
     const decision = new Promise<ApprovalResult>((resolvePromise) => {
       const timer = setTimeout(() => {
         this.#pending.delete(request.id);
-        resolvePromise({ decision: "deny" });
+        resolvePromise({ decision: "deny", timedOut: true });
       }, this.#timeoutMs);
       // Don't hold the event loop open purely for a pending approval.
       timer.unref?.();
@@ -127,6 +140,7 @@ export class ApprovalRegistry {
       this.#pending.set(request.id, {
         request,
         timer,
+        answers: new Map<number, string>(),
         settle: (result) => {
           clearTimeout(timer);
           this.#pending.delete(request.id);
@@ -156,6 +170,42 @@ export class ApprovalRegistry {
 
     entry.settle({ decision, userAnswer });
     return entry.request;
+  }
+
+  /**
+   * Record one answer of a multi-question `AskUserQuestion`. The tool only
+   * unblocks once every question is answered, so this settles the request with
+   * the full answers map (keyed by question text) on the final answer and
+   * otherwise just accumulates. Returns the answers so far so the caller can
+   * re-render the card. Null if the id is unknown (already resolved/expired).
+   */
+  answerQuestion(
+    id: string,
+    questionIndex: number,
+    answer: string,
+  ): { request: ApprovalRequest; indexAnswers: Record<number, string>; complete: boolean } | null {
+    const entry = this.#pending.get(id);
+    if (!entry) return null;
+
+    entry.answers.set(questionIndex, answer);
+    const questions =
+      (entry.request.toolInput as { questions?: { question: string }[] }).questions ?? [];
+    const complete = questions.length > 0 && questions.every((_, i) => entry.answers.has(i));
+
+    if (complete) {
+      const byQuestion: Record<string, string> = {};
+      questions.forEach((q, i) => {
+        const a = entry.answers.get(i);
+        if (a !== undefined) byQuestion[q.question] = a;
+      });
+      entry.settle({ decision: "allow-once", answers: byQuestion });
+    }
+
+    return {
+      request: entry.request,
+      indexAnswers: Object.fromEntries(entry.answers),
+      complete,
+    };
   }
 
   get(id: string): ApprovalRequest | undefined {

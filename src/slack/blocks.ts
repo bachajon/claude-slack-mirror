@@ -160,21 +160,34 @@ interface AskQuestion {
   options: QuestionOption[];
 }
 
+function denyButton(approvalId: string) {
+  return {
+    type: "button" as const,
+    text: { type: "plain_text" as const, text: "Deny" },
+    style: "danger" as const,
+    action_id: `${APPROVAL_ACTION_ID}_deny`,
+    value: encodeApprovalValue({ approvalId, decision: "deny" }),
+  };
+}
+
 /**
  * Render blocks for an `AskUserQuestion` tool call.
  *
- * Each option is shown as a button so the user can tap their choice directly
- * in Slack. The button value carries the option label back through the
- * approval system so the runner can return it to Claude as the tool answer.
+ * Every question renders its options as buttons the user taps directly in
+ * Slack; the button value carries the option label (and, for multi-question
+ * calls, which question it answers) back through the approval system.
  *
- * For single-question calls (the common case) each option becomes a button.
- * For multi-question calls the question texts and options are shown as
- * context but fall back to Allow / Deny because one click cannot answer
- * multiple questions simultaneously.
+ * Multi-question calls accumulate answers server-side — a click on one
+ * question's option records it and re-renders this card (via `answered`)
+ * marking that question done; the tool only unblocks once every question has
+ * an answer. Radio/select menus would be tidier but their option `value` is
+ * capped at 75 chars, too small for our payload, so buttons carry it instead.
  */
 export function userQuestionBlocks(
   request: ApprovalRequest,
   notifyUserId?: string,
+  /** Answers chosen so far, by question index — marks answered questions done. */
+  answered?: Record<number, string>,
 ): AnyBlock[] {
   const toolInput = request.toolInput as { questions?: AskQuestion[] };
   const questions = toolInput?.questions;
@@ -185,6 +198,7 @@ export function userQuestionBlocks(
   }
 
   const mention = notifyUserId ? `<@${notifyUserId}> ` : "";
+  const multi = questions.length > 1;
   const blocks: AnyBlock[] = [];
 
   for (let i = 0; i < questions.length; i++) {
@@ -197,6 +211,16 @@ export function userQuestionBlocks(
       },
     } as AnyBlock);
 
+    // Already answered: show the choice, drop the buttons.
+    const chosen = answered?.[i];
+    if (chosen !== undefined) {
+      blocks.push({
+        type: "context",
+        elements: [{ type: "mrkdwn" as const, text: `:white_check_mark: Selected: *${chosen}*` }],
+      } as AnyBlock);
+      continue;
+    }
+
     // Show option descriptions as context so the user can make an informed choice.
     const descriptive = q.options.filter((o) => o.description);
     if (descriptive.length > 0) {
@@ -208,70 +232,36 @@ export function userQuestionBlocks(
         })),
       } as AnyBlock);
     }
-  }
 
-  if (questions.length === 1) {
-    // Single question: render each option as a button.
-    // Options are capped at 4 by the SDK; Slack allows 5 per actions block,
-    // leaving one slot for the Deny button.
-    const q = questions[0];
+    // Options are capped at 4 by the SDK. Single-question keeps Deny in the
+    // same row (Slack allows 5 per block); multi-question gets one Deny below.
     const optionElements = q.options.slice(0, 4).map((opt, idx) => ({
       type: "button" as const,
       // Slack rejects the whole payload if button text exceeds 75 chars, which
       // would make the approval card fail to post and hang the turn.
       text: { type: "plain_text" as const, text: truncate(opt.label, 75) },
       ...(idx === 0 ? { style: "primary" as const } : {}),
-      action_id: `${APPROVAL_ACTION_ID}_option_${idx}`,
+      action_id: `${APPROVAL_ACTION_ID}_q${i}_option_${idx}`,
       value: encodeApprovalValue({
         approvalId: request.id,
         decision: "allow-once",
         userAnswer: opt.label,
+        ...(multi ? { questionIndex: i } : {}),
       }),
     }));
     blocks.push({
       type: "actions",
-      block_id: `${APPROVAL_ACTION_ID}:${request.id}`,
-      elements: [
-        ...optionElements,
-        {
-          type: "button" as const,
-          text: { type: "plain_text" as const, text: "Deny" },
-          style: "danger" as const,
-          action_id: `${APPROVAL_ACTION_ID}_deny`,
-          value: encodeApprovalValue({
-            approvalId: request.id,
-            decision: "deny",
-          }),
-        },
-      ],
+      // block_ids must be unique per message, so scope multi-question rows by index.
+      block_id: `${APPROVAL_ACTION_ID}:${request.id}${multi ? `:q${i}` : ""}`,
+      elements: multi ? optionElements : [...optionElements, denyButton(request.id)],
     } as AnyBlock);
-  } else {
-    // Multi-question: fall back to a simple Allow / Deny pair.
+  }
+
+  if (multi) {
     blocks.push({
       type: "actions",
       block_id: `${APPROVAL_ACTION_ID}:${request.id}`,
-      elements: [
-        {
-          type: "button" as const,
-          text: { type: "plain_text" as const, text: "Allow" },
-          style: "primary" as const,
-          action_id: `${APPROVAL_ACTION_ID}_allow_once`,
-          value: encodeApprovalValue({
-            approvalId: request.id,
-            decision: "allow-once",
-          }),
-        },
-        {
-          type: "button" as const,
-          text: { type: "plain_text" as const, text: "Deny" },
-          style: "danger" as const,
-          action_id: `${APPROVAL_ACTION_ID}_deny`,
-          value: encodeApprovalValue({
-            approvalId: request.id,
-            decision: "deny",
-          }),
-        },
-      ],
+      elements: [denyButton(request.id)],
     } as AnyBlock);
   }
 
@@ -287,11 +277,21 @@ export function resolvedApprovalBlocks(
   decision: string,
   userId?: string,
   selectedAnswer?: string,
+  /** Multi-question answers keyed by question text, shown one per line. */
+  answers?: Record<string, string>,
 ): AnyBlock[] {
   const verdict =
     decision === "deny" ? "Denied" : decision === "allow-always" ? "Always allowed" : "Allowed";
   const by = userId ? ` by <@${userId}>` : "";
-  const answerSuffix = selectedAnswer ? `\nSelected: *${selectedAnswer}*` : "";
+  const answerSuffix =
+    answers && Object.keys(answers).length > 0
+      ? "\n" +
+        Object.entries(answers)
+          .map(([q, a]) => `• ${q} → *${a}*`)
+          .join("\n")
+      : selectedAnswer
+        ? `\nSelected: *${selectedAnswer}*`
+        : "";
   return [
     {
       type: "section",
