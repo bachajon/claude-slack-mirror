@@ -122,6 +122,19 @@ export class Timeline {
     return next;
   }
 
+  /**
+   * Text and task-card appends are cosmetic: `#chunks` already retries hard
+   * (reopen a closed stream, degrade markup), so if it still fails the right
+   * move is to log and move on — never throw. A thrown streaming error here
+   * would either abort the turn (runner) or escape to Bolt as an unhandled
+   * `event_callback` rejection (the log spam). `blocks()` is deliberately NOT
+   * best-effort: its throw drives the approval-card postMessage fallback.
+   */
+  #swallow(op: string, error: unknown): void {
+    const e = error as { data?: { error?: string }; message?: string };
+    console.log(`[timeline] ${op} dropped: ${e?.data?.error ?? e?.message ?? String(error)}`);
+  }
+
   get ts(): string | undefined {
     return this.#ts;
   }
@@ -172,11 +185,15 @@ export class Timeline {
    */
   async text(markdown: string): Promise<void> {
     if (!markdown) return;
-    await this.#ensureOpen();
-    // Slack rejects oversized payloads rather than truncating, so long model
-    // output has to be split before it goes anywhere near the API.
-    for (const piece of chunkText(markdown)) {
-      await this.#chunks([{ type: "markdown_text", text: piece }]);
+    try {
+      await this.#ensureOpen();
+      // Slack rejects oversized payloads rather than truncating, so long model
+      // output has to be split before it goes anywhere near the API.
+      for (const piece of chunkText(markdown)) {
+        await this.#chunks([{ type: "markdown_text", text: piece }]);
+      }
+    } catch (error) {
+      this.#swallow("text", error);
     }
   }
 
@@ -193,15 +210,19 @@ export class Timeline {
     details?: string;
     output?: string;
   }): Promise<void> {
-    await this.#ensureOpen();
-    await this.#chunks([
-      {
-        type: "task_update",
-        ...task,
-        ...(task.details ? { details: truncateDetail(task.details) } : {}),
-        ...(task.output ? { output: truncateDetail(task.output) } : {}),
-      },
-    ]);
+    try {
+      await this.#ensureOpen();
+      await this.#chunks([
+        {
+          type: "task_update",
+          ...task,
+          ...(task.details ? { details: truncateDetail(task.details) } : {}),
+          ...(task.output ? { output: truncateDetail(task.output) } : {}),
+        },
+      ]);
+    } catch (error) {
+      this.#swallow("task", error);
+    }
   }
 
   /**
@@ -255,13 +276,15 @@ export class Timeline {
         }),
       );
     } catch (error) {
-      // If Slack already closed this stream server-side there is nothing left
-      // to flush or stop; swallow that. Anything else is a real failure.
+      // Finalizing is cosmetic — never throw. If Slack already closed this
+      // stream server-side there is nothing left to flush; other failures are
+      // logged and dropped rather than aborting the turn or leaking to Bolt.
       const slackError = (error as { data?: { error?: string } })?.data?.error ?? "";
-      if (!/message_not_in_streaming_state|not_in_streaming|message_not_found/i.test(slackError)) {
-        throw error;
+      if (/message_not_in_streaming_state|not_in_streaming|message_not_found/i.test(slackError)) {
+        console.log(`[timeline] stop on already-closed stream (${slackError}); ignoring`);
+      } else {
+        this.#swallow("stop", error);
       }
-      console.log(`[timeline] stop on already-closed stream (${slackError}); ignoring`);
     }
   }
 

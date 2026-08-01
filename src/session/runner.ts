@@ -203,7 +203,42 @@ export async function runTurn(
     },
   });
 
+  // A live "working" indicator for the whole turn. Slack's assistant
+  // setStatus("is thinking…") only renders in the Assistant pane, not in a
+  // normal channel/DM thread, so during inference gaps (notably the long pause
+  // before the final message) a normal thread shows nothing — you can't tell
+  // "thinking" from "waiting for you". This in-stream task card is the portable
+  // signal: in_progress = working, complete = your turn.
+  // ponytail: one persistent card; if the extra spinner next to an in-progress
+  // tool card bugs you, toggle it off on tool start / back on at tool_result.
+  const STATUS_ID = "csm:status";
+  const startedAt = Date.now();
+  let outTokens = 0;
+  let phase = "thinking";
+  const fmtDur = (ms: number) => {
+    const s = Math.round(ms / 1000);
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  };
+  const fmtTok = (n: number) => (n < 1000 ? `${n}` : `${(n / 1000).toFixed(1)}k`);
+  const status = (state: "in_progress" | "complete") =>
+    timeline
+      .task({
+        id: STATUS_ID,
+        title:
+          `${state === "complete" ? "done" : phase} · ` +
+          `${fmtDur(Date.now() - startedAt)} · ${fmtTok(outTokens)} tok`,
+        status: state,
+      })
+      .catch(() => {});
+
+  // Tick the elapsed time during silent inference gaps so a normal thread shows
+  // the turn is alive (Slack's assistant setStatus only renders in the
+  // Assistant pane). 4s is well under any rate concern (Timeline paces at 120ms)
+  // and coarse enough not to compete with streamed content.
+  let ticker: ReturnType<typeof setInterval> | undefined;
   try {
+    await status("in_progress");
+    ticker = setInterval(() => void status("in_progress"), 4000);
     for await (const message of response) {
     // Capture the session id as early as it's available.
     if (message.type === "system" && message.subtype === "init") {
@@ -213,11 +248,15 @@ export async function runTurn(
     }
 
     if (message.type === "assistant") {
+      outTokens += message.message.usage?.output_tokens ?? 0;
       for (const block of message.message.content) {
         if (block.type === "text") {
+          phase = "responding";
           finalText += block.text;
           await timeline.text(block.text);
         } else if (block.type === "tool_use") {
+          phase = `running ${block.name}`;
+          void status("in_progress");
           // Images the agent writes are invisible in a text transcript, so
           // collect them for upload. Only images: uploading every touched file
           // would leak source content into Slack unnecessarily.
@@ -250,6 +289,8 @@ export async function runTurn(
               ...card,
               status: block.is_error ? "error" : "complete",
             });
+            phase = "thinking";
+            void status("in_progress");
           }
         }
       }
@@ -264,6 +305,10 @@ export async function runTurn(
     // here and is expected, not a failure worth propagating.
     if (!interrupted) throw error;
   } finally {
+    // Resolve the working indicator before app.ts closes the stream — a card
+    // left in_progress would spin forever on the finalized message.
+    if (ticker) clearInterval(ticker);
+    await status("complete");
     // Release our claim so a desktop/terminal can drive the session between
     // Slack turns. Scoped to the turn on purpose (per-turn interlock).
     if (sessionId) release(sessionId, { surface: "slack", pid: process.pid });

@@ -7,7 +7,7 @@ import { tmpdir, homedir } from "node:os";
 import type { Config } from "../config.js";
 import { ApprovalRegistry } from "../approval/registry.js";
 import { SessionStore } from "../session/store.js";
-import { SessionMirror } from "../session/mirror.js";
+import { SessionMirror, midTurn } from "../session/mirror.js";
 import { renderMessages } from "../session/backfill.js";
 import { chunkText } from "./limits.js";
 import { runTurn } from "../session/runner.js";
@@ -186,12 +186,54 @@ export function createApp(config: Config): SlackMirrorApp {
       idle.unref?.();
     };
 
+    // "Still working" indicator for a session driven elsewhere (usually the
+    // desktop app). A file-tailer sees nothing during the other surface's
+    // silent inference; midTurn() reads the transcript tail to tell working
+    // from idle, and the mirror's poll tick drives a ticking status card.
+    // ponytail: elapsed is measured from when the poll first saw the turn
+    // (±pollMs), and the initial pre-first-token gap reads idle by design
+    // (midTurn keys on the last assistant message). Good enough for "is it
+    // alive"; the long pre-final-message gap — the one that looked dead — is
+    // covered because the last assistant message is still a tool_use there.
+    const DESKTOP_STATUS_ID = "csm:desktop";
+    let statusOpen = false;
+    let turnStartedAt = 0;
+    const fmtDur = (ms: number) => {
+      const s = Math.round(ms / 1000);
+      return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+    };
+
     const mirror = new SessionMirror({
       sessionId,
       cwd: sessionCwd,
       // Turns we drive are already streamed live by the timeline; relaying
       // them again from the transcript would duplicate every reply.
       skipOwnTurns: true,
+      onTick: async () => {
+        // Only when a *different* surface (desktop/terminal) is driving — never
+        // for our own Slack turns, which the runner's own status card covers.
+        const foreign = conflict(sessionId, "slack");
+        if (foreign && midTurn(sessionCwd, sessionId)) {
+          if (!statusOpen) {
+            turnStartedAt = Date.now();
+            statusOpen = true;
+          }
+          if (!timeline) timeline = new Timeline(app.client, channel, threadTs);
+          touch(); // keep the stream open while the other surface works
+          await timeline
+            .task({
+              id: DESKTOP_STATUS_ID,
+              title: `🖥️ ${foreign.surface} · thinking · ${fmtDur(Date.now() - turnStartedAt)}`,
+              status: "in_progress",
+            })
+            .catch(() => {});
+        } else if (statusOpen) {
+          statusOpen = false;
+          await timeline
+            ?.task({ id: DESKTOP_STATUS_ID, title: "🖥️ desktop · done", status: "complete" })
+            .catch(() => {});
+        }
+      },
       onEntry: async (entry) => {
         try {
           // A user prompt starts a new exchange: close the previous stream so
@@ -664,11 +706,9 @@ export function createApp(config: Config): SlackMirrorApp {
     console.log(`[turn] channel=${e.channel} ts=${e.ts} thread=${e.thread_ts ?? "-"}`);
 
     await withThreadLock(lockKey, async () => {
-      await client.assistant.threads.setStatus({
-        channel_id: e.channel,
-        thread_ts: threadTs,
-        status: "is thinking…",
-      });
+      await client.assistant.threads
+        .setStatus({ channel_id: e.channel, thread_ts: threadTs, status: "is thinking…" })
+        .catch(() => {}); // Assistant-pane only; a no-op/error in a plain thread must not abort the turn
 
       const timeline = new Timeline(client, e.channel, threadTs);
       const binding = await sessions.get(e.channel, threadTs);

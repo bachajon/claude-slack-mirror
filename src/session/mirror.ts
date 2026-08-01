@@ -38,6 +38,12 @@ export interface MirrorOptions {
   sessionId: string;
   cwd: string;
   onEntry: (entry: MirrorEntry) => Promise<void>;
+  /**
+   * Fires every poll tick, even when the transcript hasn't grown. Lets the
+   * caller show a live "still working" indicator during the silent inference
+   * gaps a file-tailer would otherwise render as nothing.
+   */
+  onTick?: () => Promise<void> | void;
   pollMs?: number;
   /**
    * Skip turns this service itself drove. Those are already streamed live into
@@ -210,6 +216,13 @@ export class SessionMirror {
       }
     } catch {
       // A transient read error shouldn't kill the mirror; try again next tick.
+    }
+    // Runs regardless of file growth — drives the "still working" indicator
+    // during gaps where the transcript isn't being appended to.
+    try {
+      await this.#options.onTick?.();
+    } catch {
+      /* an indicator hiccup must not kill the tail */
     }
     this.#schedule();
   }
