@@ -23,6 +23,14 @@ export interface MirrorToolResult {
   isError: boolean;
 }
 
+/** An inline image block found in the transcript (user-sent or vision result). */
+export interface MirrorImage {
+  /** MIME type, e.g. "image/png" or "image/jpeg". */
+  mediaType: string;
+  /** Raw base64-encoded image bytes. */
+  data: string;
+}
+
 export interface MirrorEntry {
   role: "user" | "assistant";
   text: string;
@@ -30,6 +38,8 @@ export interface MirrorEntry {
   toolUses: MirrorToolUse[];
   /** Results arriving in this entry, used to complete the matching cards. */
   toolResults: MirrorToolResult[];
+  /** Inline images attached to this entry (base64, typically from user messages). */
+  images: MirrorImage[];
   /** Which surface wrote it — `sdk-ts` is us, anything else is external. */
   entrypoint?: string;
 }
@@ -123,6 +133,7 @@ function parseEntry(raw: unknown): MirrorEntry | null {
   const parts: string[] = [];
   const toolUses: MirrorToolUse[] = [];
   const toolResults: MirrorToolResult[] = [];
+  const images: MirrorImage[] = [];
   const content = d.message?.content;
   if (typeof content === "string") parts.push(content);
   else if (Array.isArray(content)) {
@@ -134,6 +145,7 @@ function parseEntry(raw: unknown): MirrorEntry | null {
       input?: unknown;
       tool_use_id?: string;
       is_error?: boolean;
+      source?: { type?: string; media_type?: string; data?: string };
     }[]) {
       if (b.type === "text" && b.text) parts.push(b.text);
       else if (b.type === "tool_use" && b.name && b.id) {
@@ -142,13 +154,15 @@ function parseEntry(raw: unknown): MirrorEntry | null {
         // The result's own content is skipped — large and machine-facing —
         // but its arrival is what advances the card to complete.
         toolResults.push({ toolUseId: b.tool_use_id, isError: Boolean(b.is_error) });
+      } else if (b.type === "image" && b.source?.type === "base64" && b.source.media_type && b.source.data) {
+        images.push({ mediaType: b.source.media_type, data: b.source.data });
       }
     }
   }
 
   const text = parts.join("\n").trim();
-  if (!text && toolUses.length === 0 && toolResults.length === 0) return null;
-  return { role, text, toolUses, toolResults, entrypoint: d.entrypoint };
+  if (!text && toolUses.length === 0 && toolResults.length === 0 && images.length === 0) return null;
+  return { role, text, toolUses, toolResults, images, entrypoint: d.entrypoint };
 }
 
 export class SessionMirror {
