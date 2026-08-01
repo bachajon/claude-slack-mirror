@@ -15,7 +15,7 @@ Run the helper from the repo (it reads `CLAUDE_CODE_SESSION_ID` and the cwd
 automatically):
 
 ```bash
-node /Users/you/claude-slack-mirror/scripts/attach.mjs
+node $HOME/claude-slack-mirror/scripts/attach.mjs
 ```
 
 Then tell the user the thread link it prints.
@@ -28,7 +28,7 @@ Then tell the user the thread link it prints.
 ## If it fails
 
 - **"Could not reach claude-slack-mirror …"** — the bot isn't running. Start it:
-  `cd /Users/you/claude-slack-mirror && npm start` (or the launchd service
+  `cd $HOME/claude-slack-mirror && npm start` (or the launchd service
   if one is installed).
 - **"already attached to a thread"** — that session is already mirrored
   somewhere (the safeguard: one live thread per session). Either `unmirror` in
