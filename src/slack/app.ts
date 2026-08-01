@@ -11,9 +11,17 @@ import { SessionMirror } from "../session/mirror.js";
 import { renderMessages } from "../session/backfill.js";
 import { chunkText } from "./limits.js";
 import { runTurn } from "../session/runner.js";
+import { conflict, takeOver } from "../session/lock.js";
 import { Timeline } from "./timeline.js";
-import { decodeApprovalValue, APPROVAL_VALUE_PREFIX } from "./encoding.js";
-import { APPROVAL_ACTION_ID, resolvedApprovalBlocks, taskCard } from "./blocks.js";
+import { decodeApprovalValue, decodeTakeoverValue, APPROVAL_VALUE_PREFIX } from "./encoding.js";
+import {
+  APPROVAL_ACTION_ID,
+  TAKEOVER_ACTION_ID,
+  resolvedApprovalBlocks,
+  takeoverBlocks,
+  resolvedTakeoverBlocks,
+  taskCard,
+} from "./blocks.js";
 import { handleCommand, type ThreadOverrides, type CommandResult } from "./commands.js";
 
 const { App, LogLevel } = bolt;
@@ -440,6 +448,12 @@ export function createApp(config: Config): SlackMirrorApp {
   /** Words that mean "stop", checked before the turn lock is taken. */
   const STOP_PATTERN = /^\s*(stop|interrupt|cancel|abort|halt)\s*!*\s*$/i;
 
+  // Pending take-over prompts: id -> resolver, settled when the button is
+  // tapped or the prompt times out. See promptTakeover() and the
+  // TAKEOVER_ACTION_ID handler.
+  const takeoverWaiters = new Map<string, (proceed: boolean, userId?: string) => void>();
+  let takeoverSeq = 0;
+
   // Serialize turns per thread so a rapid second message can't race the first
   // into the same session (Claude's transcript is single-writer).
   const threadLocks = new Map<string, Promise<unknown>>();
@@ -453,6 +467,63 @@ export function createApp(config: Config): SlackMirrorApp {
     } finally {
       if (threadLocks.get(key) === next) threadLocks.delete(key);
     }
+  }
+
+  /**
+   * Ask, via a Slack button, whether to take over a session another surface
+   * (desktop/terminal) is actively driving. Resolves true to proceed (the
+   * caller then interrupts the other driver), false to leave it alone.
+   * Auto-cancels on timeout so a running turn can't hang on the thread lock.
+   */
+  async function promptTakeover(
+    channel: string,
+    threadTs: string,
+    sessionId: string,
+    holder: { surface: string; pid: number; cwd?: string },
+    notifyUserId?: string,
+  ): Promise<boolean> {
+    const takeoverId = String(++takeoverSeq);
+    const posted = await app.client.chat.postMessage({
+      channel,
+      thread_ts: threadTs,
+      text: notifyUserId
+        ? `<@${notifyUserId}> session busy on ${holder.surface}`
+        : `Session busy on ${holder.surface}`,
+      blocks: takeoverBlocks({
+        takeoverId,
+        sessionId,
+        holderSurface: holder.surface,
+        holderPid: holder.pid,
+        holderCwd: holder.cwd,
+        notifyUserId,
+      }) as never,
+    });
+    const cardTs = posted.ts as string | undefined;
+
+    return new Promise<boolean>((resolve) => {
+      let done = false;
+      const finish = async (proceed: boolean, outcome: "go" | "cancel" | "expired", userId?: string) => {
+        if (done) return;
+        done = true;
+        takeoverWaiters.delete(takeoverId);
+        clearTimeout(timer);
+        if (cardTs) {
+          await app.client.chat
+            .update({
+              channel,
+              ts: cardTs,
+              text: outcome,
+              blocks: resolvedTakeoverBlocks(outcome, userId) as never,
+            })
+            .catch(() => {});
+        }
+        resolve(proceed);
+      };
+      const timer = setTimeout(() => void finish(false, "expired"), config.approvalTimeoutMs);
+      takeoverWaiters.set(takeoverId, (proceed, userId) =>
+        void finish(proceed, proceed ? "go" : "cancel", userId),
+      );
+    });
   }
 
   // A user message in the app's Messages tab (DM) is one agent turn.
@@ -657,6 +728,30 @@ export function createApp(config: Config): SlackMirrorApp {
       const resumeSessionId = binding?.sessionId;
       // An adopted session may live in another project; run turns where it lives.
       const turnCwd = binding?.cwd || threadOverrides.cwd || config.cwd;
+
+      // Collision interlock: if another surface (desktop/terminal) is live on
+      // this same session, running would clobber the shared transcript. Ask
+      // before proceeding. See docs/session-locks.md.
+      if (resumeSessionId) {
+        const other = conflict(resumeSessionId, "slack");
+        if (other) {
+          const proceed = await promptTakeover(
+            e.channel,
+            threadTs,
+            resumeSessionId,
+            other,
+            e.user,
+          );
+          if (!proceed) {
+            await client.assistant.threads
+              .setStatus({ channel_id: e.channel, thread_ts: threadTs, status: "" })
+              .catch(() => {});
+            return;
+          }
+          const stopped = takeOver(resumeSessionId, "slack");
+          console.log(`[takeover] interrupted ${stopped?.surface} pid ${stopped?.pid} for ${resumeSessionId}`);
+        }
+      }
 
       const postApproval = async (blocks: Parameters<typeof timeline.blocks>[0]) => {
         pendingApprovalThreads.add(lockKey);
@@ -901,6 +996,38 @@ export function createApp(config: Config): SlackMirrorApp {
           blocks: resolvedApprovalBlocks(request, payload.decision, userId, payload.userAnswer) as never,
         });
       }
+    },
+  );
+
+  // Take-over buttons on a collision prompt. Resolves the pending
+  // promptTakeover() waiter; the turn code then interrupts the other driver.
+  app.action(
+    { block_id: new RegExp(`^${TAKEOVER_ACTION_ID}:`) },
+    async ({ ack, body, action, respond }) => {
+      await ack();
+      const payload = decodeTakeoverValue((action as { value?: string }).value);
+      if (!payload) return; // fail closed on anything malformed
+
+      const tapper = (body as { user?: { id?: string } }).user?.id;
+      if (!tapper || !config.allowedUsers.has(tapper.toUpperCase())) {
+        await respond({
+          replace_original: false,
+          response_type: "ephemeral",
+          text: "You are not authorized to control this agent.",
+        });
+        return;
+      }
+
+      const waiter = takeoverWaiters.get(payload.takeoverId);
+      if (!waiter) {
+        await respond({
+          replace_original: false,
+          response_type: "ephemeral",
+          text: "That prompt already expired or was handled.",
+        });
+        return;
+      }
+      waiter(payload.decision === "go", tapper);
     },
   );
 

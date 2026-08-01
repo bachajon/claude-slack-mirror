@@ -3,6 +3,7 @@ import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApprovalRegistry } from "../approval/registry.js";
 import { approvalBlocks, userQuestionBlocks, taskCard } from "../slack/blocks.js";
 import type { Timeline } from "../slack/timeline.js";
+import { acquire, release, conflict } from "./lock.js";
 
 export interface RunnerDeps {
   cwd: string;
@@ -157,11 +158,28 @@ export async function runTurn(
       settingSources: ["user", "project", "local"],
       permissionMode: deps.permissionMode ?? "default",
       ...(deps.model ? { model: deps.model } : {}),
-      env: agentEnv(deps.operatorEnvKeys),
+      // CSM_SURFACE tags this session as Slack-driven so the session-lock hook
+      // (running inside every session via user settings) can tell it apart from
+      // a desktop/terminal driver. See docs/session-locks.md.
+      env: { ...agentEnv(deps.operatorEnvKeys), CSM_SURFACE: "slack" },
       ...(input.resumeSessionId ? { resume: input.resumeSessionId } : {}),
       canUseTool,
     },
   });
+
+  // Register this turn as the live Slack driver of the session, so a desktop
+  // session on the same id sees us and its hook blocks. Belt-and-suspenders to
+  // the settings.json hook: this fires even if the SDK doesn't run lifecycle
+  // hooks for a programmatic query. Keyed on our own pid, released below.
+  if (sessionId) {
+    const other = conflict(sessionId, "slack");
+    if (other) {
+      console.warn(
+        `[lock] session ${sessionId} also live on "${other.surface}" (pid ${other.pid}) — transcript clobber risk`,
+      );
+    }
+    acquire(sessionId, { surface: "slack", pid: process.pid, cwd: deps.cwd });
+  }
 
   deps.onQuery?.({
     close: () => {
@@ -175,6 +193,8 @@ export async function runTurn(
     // Capture the session id as early as it's available.
     if (message.type === "system" && message.subtype === "init") {
       sessionId = message.session_id;
+      // A brand-new session's id isn't known until now; claim it here too.
+      acquire(sessionId, { surface: "slack", pid: process.pid, cwd: deps.cwd });
     }
 
     if (message.type === "assistant") {
@@ -228,6 +248,10 @@ export async function runTurn(
     // close() tears down the stream mid-iteration; that surfaces as an error
     // here and is expected, not a failure worth propagating.
     if (!interrupted) throw error;
+  } finally {
+    // Release our claim so a desktop/terminal can drive the session between
+    // Slack turns. Scoped to the turn on purpose (per-turn interlock).
+    if (sessionId) release(sessionId, { surface: "slack", pid: process.pid });
   }
 
   return { sessionId, finalText, interrupted, compacted, artifacts: [...artifacts] };

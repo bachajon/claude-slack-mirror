@@ -1,8 +1,72 @@
 import type { AnyBlock } from "@slack/types";
 import type { ApprovalRequest } from "../approval/registry.js";
-import { encodeApprovalValue } from "./encoding.js";
+import { encodeApprovalValue, encodeTakeoverValue } from "./encoding.js";
 
 export const APPROVAL_ACTION_ID = "claude-slack-mirror_approval";
+export const TAKEOVER_ACTION_ID = "claude-slack-mirror_takeover";
+
+/**
+ * Shown when a Slack turn would collide with another live driver on the same
+ * session (see docs/session-locks.md). "Take over" SIGINTs the other session;
+ * "Cancel" leaves it alone.
+ */
+export function takeoverBlocks(opts: {
+  takeoverId: string;
+  sessionId: string;
+  holderSurface: string;
+  holderPid: number;
+  holderCwd?: string;
+  notifyUserId?: string;
+}): AnyBlock[] {
+  const mention = opts.notifyUserId ? `<@${opts.notifyUserId}> ` : "";
+  return [
+    {
+      type: "section",
+      text: {
+        type: "mrkdwn",
+        text:
+          `${mention}:warning: *Session busy on ${opts.holderSurface}*\n` +
+          `\`${opts.sessionId}\` is being driven from *${opts.holderSurface}* ` +
+          `(pid ${opts.holderPid}${opts.holderCwd ? `, \`${opts.holderCwd}\`` : ""}). ` +
+          `Running now would clobber the shared transcript.`,
+      },
+    },
+    {
+      type: "actions",
+      block_id: `${TAKEOVER_ACTION_ID}:${opts.takeoverId}`,
+      elements: [
+        {
+          type: "button",
+          style: "danger",
+          text: { type: "plain_text", text: "Take over" },
+          action_id: `${TAKEOVER_ACTION_ID}_go`,
+          value: encodeTakeoverValue({ takeoverId: opts.takeoverId, decision: "go" }),
+        },
+        {
+          type: "button",
+          text: { type: "plain_text", text: "Cancel" },
+          action_id: `${TAKEOVER_ACTION_ID}_cancel`,
+          value: encodeTakeoverValue({ takeoverId: opts.takeoverId, decision: "cancel" }),
+        },
+      ],
+    },
+  ] as AnyBlock[];
+}
+
+/** Replacement blocks once a take-over is decided, so the buttons don't dangle. */
+export function resolvedTakeoverBlocks(
+  outcome: "go" | "cancel" | "expired",
+  userId?: string,
+): AnyBlock[] {
+  const by = userId ? ` by <@${userId}>` : "";
+  const text =
+    outcome === "go"
+      ? `:white_check_mark: *Took over${by}* — interrupted the other session and ran your turn.`
+      : outcome === "cancel"
+        ? `:no_entry: *Cancelled${by}* — left the other session alone.`
+        : `:hourglass: *Expired* — no response, so I left the other session alone.`;
+  return [{ type: "section", text: { type: "mrkdwn", text } }] as AnyBlock[];
+}
 
 const MAX_PREVIEW = 900;
 

@@ -1,0 +1,20 @@
+{
+  "//": "Merge this hooks block into ~/.claude/settings.json (do NOT overwrite existing hooks). Replace /ABS/PATH with this repo's absolute path — run: echo \"$(pwd)/dist/hook.js\" after `npm run build`. Or `npm link` and use the bin name `claude-slack-mirror-hook <cmd>` instead of `node /ABS/PATH/dist/hook.js <cmd>`.",
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "node /ABS/PATH/claude-slack-mirror/dist/hook.js start" }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "node /ABS/PATH/claude-slack-mirror/dist/hook.js stop" }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "node /ABS/PATH/claude-slack-mirror/dist/hook.js check" }] }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "node /ABS/PATH/claude-slack-mirror/dist/hook.js check" }]
+      }
+    ]
+  }
+}

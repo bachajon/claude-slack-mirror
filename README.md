@@ -25,6 +25,7 @@ Slack DM thread  ──►  claude-slack-mirror (Socket Mode bot)  ──►  Cl
 - **Thread ⇄ session mapping.** Each Slack DM thread binds to one Claude session id (`~/.claude-slack-mirror/threads.json`).
 - **Approval gates.** Every tool call routes through a `canUseTool` callback that posts an *Allow once / Always allow / Deny* card to Slack and blocks until you tap one (or a timeout auto-denies, failing closed).
 - **Inference backend is inherited, not configured here.** claude-slack-mirror loads your `~/.claude/settings.json` (`settingSources: ["user","project","local"]`), so whatever backend `claude` uses, claude-slack-mirror uses too.
+- **Collision interlock (optional).** If you attach Slack to a session you also drive on the desktop, a hook-based lock stops the two from clobbering the shared transcript — it blocks a turn on a session the other surface is actively driving. See [Collisions & session locks](./docs/session-locks.md).
 
 ## Setup
 
@@ -369,7 +370,7 @@ looks, and a resumed session still remembers the first turn.
   "Allow once" for `Bash` until this is tightened.
 
 - **One machine.** Sessions resolve by encoded `cwd` on the local disk; this is inherently single-host. Reach it from your phone via Slack, which is the point.
-- **Single-writer.** Turns are serialized per thread. Don't drive the same session from a terminal and Slack simultaneously — the transcript has no locking.
+- **Single-writer.** Turns are serialized per thread. Driving the *same* session from a terminal/desktop and Slack at once would race the transcript (it has no OS-level lock). An optional hook-based interlock detects this and blocks the second driver — see [Collisions & session locks](./docs/session-locks.md).
 - **Blocks-in-stream is unverified.** Slack's docs say interactive blocks belong on `chat.stopStream`, but the SDK types accept a `blocks` chunk on `appendStream`. claude-slack-mirror currently closes the stream to render an approval card, then reopens — the segmented-stream approach. If mid-stream blocks prove reliable against the live API, this can be simplified.
 - **You supply your own credentials.** Per Anthropic's Agent SDK terms, third-party products may not offer claude.ai login; claude-slack-mirror uses whatever auth your local `claude` already has.
 
