@@ -159,6 +159,49 @@ export function createApp(config: Config): SlackMirrorApp {
    */
   const mirrorTeardowns = new Map<string, () => Promise<void>>();
 
+  /**
+   * Upload a local image file to a Slack thread. Shared by the runner (agent
+   * artifacts from Slack-driven turns) and the mirror (agent artifacts and
+   * user-sent images from desktop-driven turns).
+   */
+  async function uploadArtifactToSlack(
+    path: string,
+    channel: string,
+    threadTs: string,
+  ): Promise<void> {
+    try {
+      const fileStats = await stat(path);
+      if (fileStats.size > MAX_UPLOAD_BYTES) {
+        console.log(`[upload] skipping ${path} (${fileStats.size} bytes)`);
+        return;
+      }
+      await app.client.files.uploadV2({
+        channel_id: channel,
+        thread_ts: threadTs,
+        file: await readFile(path),
+        filename: basename(path),
+        initial_comment: `\`${path}\``,
+      });
+      console.log(`[upload] ${path}`);
+    } catch (error) {
+      const slackError = (error as { data?: { error?: string } })?.data?.error;
+      console.log(`[upload] failed for ${path}: ${slackError ?? (error as Error).message}`);
+      if (slackError === "missing_scope" && !warnedMissingUploadScope) {
+        warnedMissingUploadScope = true;
+        await app.client.chat
+          .postMessage({
+            channel,
+            thread_ts: threadTs,
+            text:
+              `The agent produced \`${basename(path)}\`, but I can't upload files ` +
+              "without the `files:write` scope. Add it in the app manifest and " +
+              "reinstall to see images here.",
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
   /** Start (or restart) a transcript tail for one thread. */
   function beginMirror(
     channel: string,
@@ -176,6 +219,8 @@ export function createApp(config: Config): SlackMirrorApp {
     let timeline: Timeline | undefined;
     const cards = new Map<string, { title: string; details?: string }>();
     const inFlight = new Set<string>(); // tool ids still in_progress, for teardown finalize
+    /** tool_use id -> local file path, for image writes that need uploading after the result. */
+    const pendingArtifacts = new Map<string, string>();
     let idle: NodeJS.Timeout | undefined;
 
     const closeTimeline = async (): Promise<void> => {
@@ -247,11 +292,24 @@ export function createApp(config: Config): SlackMirrorApp {
         try {
           // A user prompt starts a new exchange: close the previous stream so
           // the prompt isn't appended to the middle of the last answer.
-          if (entry.role === "user" && entry.text) {
+          if (entry.role === "user" && (entry.text || entry.images.length > 0)) {
             await closeTimeline();
-            await app.client.chat
-              .postMessage({ channel, thread_ts: threadTs, markdown_text: `*You:* ${entry.text}` })
-              .catch(() => {});
+            if (entry.text) {
+              await app.client.chat
+                .postMessage({ channel, thread_ts: threadTs, markdown_text: `*You:* ${entry.text}` })
+                .catch(() => {});
+            }
+            // Upload images the desktop user attached to their message.
+            for (const img of entry.images.slice(0, MAX_UPLOADS)) {
+              const ext = img.mediaType.split("/")[1]?.replace("jpeg", "jpg") ?? "png";
+              const tmpPath = join(
+                tmpdir(),
+                `csm-img-${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`,
+              );
+              await writeFile(tmpPath, Buffer.from(img.data, "base64"));
+              await uploadArtifactToSlack(tmpPath, channel, threadTs);
+              await rm(tmpPath, { force: true }).catch(() => {});
+            }
             return;
           }
 
@@ -266,6 +324,15 @@ export function createApp(config: Config): SlackMirrorApp {
             cards.set(tool.id, card);
             inFlight.add(tool.id);
             await timeline.task({ id: tool.id, ...card, status: "in_progress" });
+            // Track tool uses that write image files so we can upload them on success.
+            const filePath = (tool.input as { file_path?: unknown })?.file_path;
+            if (
+              typeof filePath === "string" &&
+              /\.(png|jpe?g|gif|webp|svg)$/i.test(filePath) &&
+              ["Write", "Edit", "NotebookEdit"].includes(tool.name)
+            ) {
+              pendingArtifacts.set(tool.id, filePath);
+            }
           }
           for (const result of entry.toolResults) {
             const card = cards.get(result.toolUseId);
@@ -276,6 +343,16 @@ export function createApp(config: Config): SlackMirrorApp {
               ...card,
               status: result.isError ? "error" : "complete",
             });
+            // Upload the image the agent just wrote (if this result succeeded).
+            if (!result.isError) {
+              const artifactPath = pendingArtifacts.get(result.toolUseId);
+              if (artifactPath) {
+                pendingArtifacts.delete(result.toolUseId);
+                await uploadArtifactToSlack(artifactPath, channel, threadTs);
+              }
+            } else {
+              pendingArtifacts.delete(result.toolUseId);
+            }
           }
         } catch (error) {
           console.log(`[mirror] render failed: ${(error as Error).message}`);
@@ -833,39 +910,7 @@ export function createApp(config: Config): SlackMirrorApp {
         // text transcript can't convey, and the reason afk-code special-cases
         // images too.
         for (const path of result.artifacts.slice(0, MAX_UPLOADS)) {
-          try {
-            const stats = await stat(path);
-            if (stats.size > MAX_UPLOAD_BYTES) {
-              console.log(`[upload] skipping ${path} (${stats.size} bytes)`);
-              continue;
-            }
-            await client.files.uploadV2({
-              channel_id: e.channel,
-              thread_ts: threadTs,
-              file: await readFile(path),
-              filename: basename(path),
-              initial_comment: `\`${path}\``,
-            });
-            console.log(`[upload] ${path}`);
-          } catch (error) {
-            // A missing or unreadable artifact shouldn't fail the turn.
-            const slackError = (error as { data?: { error?: string } })?.data?.error;
-            console.log(`[upload] failed for ${path}: ${slackError ?? (error as Error).message}`);
-            if (slackError === "missing_scope" && !warnedMissingUploadScope) {
-              // Say why once, rather than leaving images silently absent.
-              warnedMissingUploadScope = true;
-              await client.chat
-                .postMessage({
-                  channel: e.channel,
-                  thread_ts: threadTs,
-                  text:
-                    `The agent produced \`${basename(path)}\`, but I can't upload files ` +
-                    "without the `files:write` scope. Add it in the app manifest and " +
-                    "reinstall to see images here.",
-                })
-                .catch(() => {});
-            }
-          }
+          await uploadArtifactToSlack(path, e.channel, threadTs);
         }
 
         const closing = result.interrupted
