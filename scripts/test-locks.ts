@@ -43,7 +43,9 @@ try {
   release(S1, { surface: "slack", pid: process.pid });
   assert.equal(conflict(S1, "desktop"), null, "release should clear the claim");
 
-  // --- takeover: evicts the other surface's real process, spares siblings ---
+  // --- takeover is now a no-op: driving is end_turn-gated, so the old SIGTERM
+  //     eviction was removed. It must neither kill the other surface's process
+  //     nor drop its claim. (Guards against re-introducing the eviction.)
   const { spawn } = await import("node:child_process");
   const { handleCommand } = await import("../src/slack/commands.js");
   const S3 = "sess-3333";
@@ -58,17 +60,18 @@ try {
       stopMirror: () => false,
       currentSessionId: async () => S3,
     });
-    assert.ok(res?.text?.includes("Took over"), `takeover should confirm, got ${JSON.stringify(res)}`);
+    assert.ok(res?.text, `takeover should return an informational reply, got ${JSON.stringify(res)}`);
+    assert.ok(!/took over/i.test(res!.text!), "takeover must not claim to have evicted anything");
 
-    await new Promise((r) => setTimeout(r, 200)); // let SIGTERM land
+    await new Promise((r) => setTimeout(r, 200)); // give any (unwanted) SIGTERM time to land
     let victimAlive = true;
     try {
       process.kill(victim.pid!, 0);
     } catch {
       victimAlive = false;
     }
-    assert.equal(victimAlive, false, "takeover must SIGTERM the other surface's process");
-    assert.equal(conflict(S3, "slack"), null, "takeover must clear the desktop conflict");
+    assert.equal(victimAlive, true, "takeover must NOT kill the other surface's process");
+    assert.ok(conflict(S3, "slack"), "takeover must NOT evict the desktop claim");
   } finally {
     try {
       victim.kill("SIGKILL");
