@@ -1,7 +1,8 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { ApprovalRegistry } from "../approval/registry.js";
-import { approvalBlocks, userQuestionBlocks, taskCard } from "../slack/blocks.js";
+import { approvalBlocks, userQuestionBlocks, taskCard, bgTaskCard } from "../slack/blocks.js";
+import { truncateDetail } from "../slack/limits.js";
 import type { Timeline } from "../slack/timeline.js";
 import { acquire, release, conflict } from "./lock.js";
 import { midTurn } from "./mirror.js";
@@ -91,6 +92,8 @@ export async function runTurn(
   // tool_use_id -> card label, so the completion update can reuse the tool's
   // name and argument summary instead of echoing a raw uuid.
   const taskCards = new Map<string, { title: string; details?: string }>();
+  // task_id -> card label, for background tasks (sub-agents, workflows, etc.)
+  const bgTasks = new Map<string, { title: string; details?: string }>();
 
   const canUseTool = async (
     toolName: string,
@@ -298,6 +301,79 @@ export async function runTurn(
 
       if (message.type === "result") {
         sessionId = message.session_id;
+      }
+
+      // Background tasks: sub-agents, workflows, monitors, and shell tasks
+      // launched by the agent. Mirror them as timeline task cards so the Slack
+      // thread has the same insight as the Claude desktop "Background tasks"
+      // panel (see: https://github.com/bachajon/claude-slack-mirror/issues/7).
+      if (message.type === "system") {
+        const sys = message as { subtype: string; [key: string]: unknown };
+
+        if (sys.subtype === "task_started") {
+          const m = sys as {
+            subtype: "task_started";
+            task_id: string;
+            description: string;
+            subagent_type?: string;
+            task_type?: string;
+            workflow_name?: string;
+            skip_transcript?: boolean;
+          };
+          // skip_transcript marks housekeeping/ambient tasks the SDK says to
+          // hide from the inline transcript (they may still appear in a panel).
+          if (!m.skip_transcript) {
+            const card = bgTaskCard(m);
+            bgTasks.set(m.task_id, card);
+            phase = `waiting on ${card.title}`;
+            void status("in_progress");
+            await timeline.task({ id: m.task_id, ...card, status: "in_progress" });
+          }
+        } else if (sys.subtype === "task_progress") {
+          const m = sys as {
+            subtype: "task_progress";
+            task_id: string;
+            description: string;
+            summary?: string;
+          };
+          const card = bgTasks.get(m.task_id);
+          if (card) {
+            const detail = m.summary ?? m.description;
+            const updated = detail ? { ...card, details: truncateDetail(detail) } : card;
+            bgTasks.set(m.task_id, updated);
+            await timeline.task({ id: m.task_id, ...updated, status: "in_progress" });
+          }
+        } else if (sys.subtype === "task_notification") {
+          const m = sys as {
+            subtype: "task_notification";
+            task_id: string;
+            status: "completed" | "failed" | "stopped";
+            summary: string;
+          };
+          const card = bgTasks.get(m.task_id);
+          if (card) {
+            const taskStatus = m.status === "completed" ? "complete" : "error";
+            const updated = m.summary ? { ...card, details: truncateDetail(m.summary) } : card;
+            await timeline.task({ id: m.task_id, ...updated, status: taskStatus });
+            bgTasks.delete(m.task_id);
+            if (bgTasks.size === 0) phase = "thinking";
+            void status("in_progress");
+          }
+        } else if (sys.subtype === "background_tasks_changed") {
+          const m = sys as {
+            subtype: "background_tasks_changed";
+            tasks: { task_id: string; task_type: string; description: string }[];
+          };
+          if (m.tasks.length > 0) {
+            const n = m.tasks.length;
+            phase = `${n} bg task${n !== 1 ? "s" : ""} running`;
+            void status("in_progress");
+          } else if (bgTasks.size === 0) {
+            // Level signal confirms no background tasks remain.
+            phase = "thinking";
+            void status("in_progress");
+          }
+        }
       }
     }
   } catch (error) {
