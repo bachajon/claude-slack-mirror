@@ -3,9 +3,13 @@
 import { loadEnvFile } from "node:process";
 import { WebClient } from "@slack/web-api";
 
-loadEnvFile("/Users/user/git/claude-slack-mirror/.env");
+loadEnvFile(`${process.env.HOME}/claude-slack-mirror/.env`);
 const client = new WebClient(process.env.SLACK_BOT_TOKEN!);
-const channel = "REDACTED";
+const channel = process.env.CSM_PROBE_CHANNEL;
+if (!channel) {
+  console.error("Set CSM_PROBE_CHANNEL to a Slack channel or DM id before running this probe.");
+  process.exit(1);
+}
 
 async function openStream(label: string): Promise<string> {
   const root = await client.chat.postMessage({ channel, text: `probe: ${label}` });
