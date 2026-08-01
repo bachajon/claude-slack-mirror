@@ -121,15 +121,25 @@ desktop tab, which re-registers on its next event.
 
 ## Install
 
+The hook binary installs and validates itself — it computes its own absolute
+path and merges into `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) without
+disturbing existing hooks or other keys, and it's idempotent.
+
 ```bash
 npm run build
-echo "$(pwd)/dist/hook.js"          # the absolute path for the settings block
-# Merge examples/settings.hooks.json into ~/.claude/settings.json, replacing
-# /ABS/PATH with the path above. (Or `npm link` and use the bin name
-# `claude-slack-mirror-hook <cmd>` in place of `node /ABS/PATH/dist/hook.js <cmd>`.)
+node dist/hook.js install               # block mode (hard interlock)
+node dist/hook.js install --mode warn   # advisory: inject a warning, don't block
+node dist/hook.js doctor                # validate: exits non-zero if not healthy
+node dist/hook.js uninstall             # remove only our entries
 ```
 
-Verify:
+`install` writes a timestamped `settings.json.bak-…` before changing anything and
+runs `doctor` afterward. `doctor` checks the four hook entries point at this
+binary with the right subcommands/matcher, that the binary exists and runs, and
+that the lock dir is writable. Manual wiring is still possible via
+[`examples/settings.hooks.json`](../examples/settings.hooks.json).
+
+Other checks:
 
 ```bash
 npm run test:locks                                   # unit self-check

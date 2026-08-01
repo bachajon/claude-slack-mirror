@@ -13,13 +13,132 @@
  * Subcommands: start (SessionStart) | stop (SessionEnd) |
  *              check (UserPromptSubmit/PreToolUse) | list
  */
-import { acquire, release, conflict, listLive, surfaceOf } from "./session/lock.js";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { fileURLToPath } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { acquire, release, conflict, listLive, surfaceOf, lockDir } from "./session/lock.js";
+import {
+  mergeHooks,
+  removeHooks,
+  validate,
+  type LockMode,
+  type Settings,
+} from "./session/hookConfig.js";
 
 interface HookPayload {
   session_id?: string;
   cwd?: string;
   hook_event_name?: string;
 }
+
+/** Absolute path to this running hook binary (dist/hook.js). */
+function selfPath(): string {
+  return fileURLToPath(import.meta.url);
+}
+
+/** Claude Code settings file: $CLAUDE_CONFIG_DIR/settings.json or ~/.claude/settings.json. */
+function settingsPath(): string {
+  const base = process.env.CLAUDE_CONFIG_DIR
+    ? resolve(process.env.CLAUDE_CONFIG_DIR)
+    : join(homedir(), ".claude");
+  return join(base, "settings.json");
+}
+
+function readSettings(path: string): Settings {
+  if (!existsSync(path)) return {};
+  return JSON.parse(readFileSync(path, "utf8")) as Settings;
+}
+
+function writeSettingsWithBackup(path: string, settings: Settings): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const backup = `${path}.bak-${stamp}`;
+  if (existsSync(path)) writeFileSync(backup, readFileSync(path));
+  writeFileSync(path, JSON.stringify(settings, null, 2) + "\n");
+  return existsSync(backup) ? backup : "";
+}
+
+function flagValue(name: string): string | undefined {
+  const i = process.argv.indexOf(name);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
+/** Structural checks (from hookConfig) plus live fs/exec checks. Exit 1 on any failure. */
+function doctor(): void {
+  const path = settingsPath();
+  const hookPath = selfPath();
+  const results = [...validate(readSettingsSafe(path), hookPath)];
+
+  results.push({
+    name: "hook binary",
+    ok: existsSync(hookPath) && statSync(hookPath).isFile(),
+    detail: hookPath,
+  });
+
+  let runs = false;
+  try {
+    execFileSync("node", [hookPath, "list"], { stdio: ["ignore", "ignore", "ignore"] });
+    runs = true;
+  } catch {
+    runs = false;
+  }
+  results.push({ name: "hook runs", ok: runs, detail: `node ${hookPath} list` });
+
+  let writable = false;
+  try {
+    const d = lockDir();
+    execFileSync("mkdir", ["-p", d]);
+    writable = existsSync(d);
+  } catch {
+    writable = false;
+  }
+  results.push({ name: "lock dir", ok: writable, detail: lockDir() });
+
+  let anyFail = false;
+  for (const c of results) {
+    if (!c.ok) anyFail = true;
+    console.log(`${c.ok ? "✓" : "✗"} ${c.name}: ${c.detail}`);
+  }
+  console.log(anyFail ? "\nFAIL — session-lock hook not fully installed." : "\nOK — session-lock hook installed and healthy.");
+  process.exit(anyFail ? 1 : 0);
+}
+
+function readSettingsSafe(path: string): Settings {
+  try {
+    return readSettings(path);
+  } catch (e) {
+    console.error(`Cannot read ${path}: ${(e as Error).message}`);
+    process.exit(1);
+  }
+}
+
+function install(): void {
+  const path = settingsPath();
+  const hookPath = selfPath();
+  const modeArg = (flagValue("--mode") ?? "block") as LockMode;
+  if (modeArg !== "block" && modeArg !== "warn") {
+    console.error(`--mode must be "block" or "warn", got "${modeArg}"`);
+    process.exit(1);
+  }
+  const merged = mergeHooks(readSettingsSafe(path), hookPath, modeArg);
+  const backup = writeSettingsWithBackup(path, merged);
+  console.log(`Installed session-lock hooks (${modeArg} mode) into ${path}`);
+  if (backup) console.log(`Backup: ${backup}`);
+  console.log("");
+  doctor();
+}
+
+function uninstall(): void {
+  const path = settingsPath();
+  const stripped = removeHooks(readSettingsSafe(path));
+  const backup = writeSettingsWithBackup(path, stripped);
+  console.log(`Removed session-lock hooks from ${path}`);
+  if (backup) console.log(`Backup: ${backup}`);
+  process.exit(0);
+}
+
+void dirname; // reserved for future relative-path resolution
 
 async function readStdin(): Promise<string> {
   if (process.stdin.isTTY) return "";
@@ -37,6 +156,11 @@ async function main(): Promise<void> {
     }
     return;
   }
+
+  // Setup/validation subcommands (no stdin payload).
+  if (cmd === "install") return install();
+  if (cmd === "uninstall") return uninstall();
+  if (cmd === "doctor") return doctor();
 
   let payload: HookPayload = {};
   try {

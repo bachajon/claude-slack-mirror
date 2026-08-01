@@ -15,6 +15,7 @@ const dir = mkdtempSync(join(tmpdir(), "csm-locks-"));
 process.env.CSM_LOCK_DIR = dir;
 
 const { acquire, release, conflict, listLive } = await import("../src/session/lock.js");
+const { mergeHooks, removeHooks, validate } = await import("../src/session/hookConfig.js");
 
 const S1 = "sess-1111";
 const S2 = "sess-2222";
@@ -41,6 +42,30 @@ try {
   // Releasing clears the conflict.
   release(S1, { surface: "slack", pid: process.pid });
   assert.equal(conflict(S1, "desktop"), null, "release should clear the claim");
+
+  // --- hook-config install/validate logic (pure) ---
+  const HP = "/repo/dist/hook.js";
+  const existing = { apiKeyHelper: "keep-me", hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "other-tool" }] }] } };
+
+  const installed = mergeHooks(existing as never, HP, "warn") as { apiKeyHelper: string; hooks: Record<string, unknown[]> };
+  assert.equal(installed.apiKeyHelper, "keep-me", "merge must preserve unrelated top-level keys");
+  assert.equal(installed.hooks.PreToolUse.length, 2, "merge must keep the foreign PreToolUse entry and add ours");
+  assert.ok(validate(installed as never, HP).every((c) => c.ok), "a fresh install must validate clean");
+  assert.ok(
+    JSON.stringify(installed).includes("CSM_LOCK_MODE=warn"),
+    "warn mode must be baked into the check command",
+  );
+
+  // Idempotent: installing again does not duplicate our entries.
+  const twice = mergeHooks(installed as never, HP, "block") as { hooks: Record<string, unknown[]> };
+  assert.equal(twice.hooks.SessionStart.length, 1, "re-install must not duplicate our entries");
+  assert.ok(!JSON.stringify(twice).includes("CSM_LOCK_MODE=warn"), "re-install in block mode must drop the warn prefix");
+
+  // Uninstall removes only ours; the foreign Bash hook survives.
+  const removed = removeHooks(twice as never) as { hooks?: Record<string, unknown[]> };
+  assert.equal(removed.hooks?.PreToolUse.length, 1, "uninstall must keep the foreign entry");
+  assert.equal(removed.hooks?.SessionStart, undefined, "uninstall must drop an event that was only ours");
+  assert.ok(!validate(removed as never, HP).every((c) => c.ok), "after uninstall, validate must report missing");
 
   console.log("ok — session-lock self-check passed");
 } finally {
