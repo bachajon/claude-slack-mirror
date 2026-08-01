@@ -193,27 +193,3 @@ export function listLive(): LockRecord[] {
   }
   return out;
 }
-
-/**
- * Interrupt the current holder (SIGINT = like pressing Esc, aborts the turn)
- * and drop its claim. Returns the holder that was signalled, or null.
- *
- * Note: SIGINT aborts the holder's active turn; it does not close a
- * persistently-open desktop tab, which will re-register on its next event. Use
- * it to stop a running agent, not to permanently evict an idle tab.
- */
-export function takeOver(sessionId: string, mySurface = surfaceOf()): LockRecord | null {
-  const other = conflict(sessionId, mySurface);
-  if (!other) return null;
-  try {
-    process.kill(other.pid, "SIGINT");
-  } catch {
-    /* already gone */
-  }
-  try {
-    rmSync(lockPath(sessionId, other.surface));
-  } catch {
-    /* already gone */
-  }
-  return other;
-}

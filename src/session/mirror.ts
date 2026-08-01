@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
@@ -50,6 +50,60 @@ export interface MirrorOptions {
 export function transcriptPath(cwd: string, sessionId: string): string {
   const encoded = cwd.replace(/[^a-zA-Z0-9]/g, "-");
   return resolve(homedir(), ".claude/projects", encoded, `${sessionId}.jsonl`);
+}
+
+const TAIL_BYTES = 64 * 1024;
+
+/**
+ * Is a turn currently in flight on this session's transcript?
+ *
+ * One session = one linear JSONL, so this is the single source of truth for
+ * "is anyone iterating right now", independent of which surface is writing.
+ * A turn is finished when the last assistant message carries stop_reason
+ * "end_turn"; a tool_use (or an assistant message still streaming with no
+ * stop_reason) means a turn is still running. Keyed on the last *assistant*
+ * message so a freshly appended user prompt (ours, about to start) doesn't
+ * read as mid-turn.
+ *
+ * Fails OPEN (returns false = "idle, allow") — never wedge a turn on a read
+ * error, matching the session-lock module's philosophy.
+ *
+ * ponytail: reads only a 64KB tail, not the whole (multi-MB) transcript; a
+ * single assistant message larger than that reads as idle. Widen TAIL_BYTES
+ * if that ever bites.
+ */
+export function midTurn(cwd: string, sessionId: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(transcriptPath(cwd, sessionId), "r");
+  } catch {
+    return false; // no transcript yet → nothing running
+  }
+  try {
+    const size = fstatSync(fd).size;
+    const len = Math.min(TAIL_BYTES, size);
+    const buf = Buffer.allocUnsafe(len);
+    readSync(fd, buf, 0, len, size - len);
+    const lines = buf.toString("utf8").split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const ln = lines[i].trim();
+      if (!ln) continue;
+      let o: { type?: string; message?: { stop_reason?: string | null } };
+      try {
+        o = JSON.parse(ln);
+      } catch {
+        continue; // e.g. the window sliced through the first line
+      }
+      if (o.type !== "assistant") continue;
+      const stop = o.message?.stop_reason;
+      return stop == null ? true : stop !== "end_turn"; // no stop_reason = still streaming
+    }
+    return false; // no assistant message in the tail → treat as idle
+  } catch {
+    return false;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function parseEntry(raw: unknown): MirrorEntry | null {

@@ -188,24 +188,33 @@ async function main(): Promise<void> {
     return;
   }
 
-  const msg =
-    `⚠️ CONCURRENCY LOCK: session ${sessionId} is being driven from ` +
-    `"${other.surface}" (pid ${other.pid}${other.cwd ? `, cwd ${other.cwd}` : ""}). ` +
-    `Two drivers on one session corrupt its transcript. Pause and coordinate, ` +
-    `or stop the ${other.surface} session first.`;
-
   if (process.env.CSM_LOCK_MODE === "warn") {
-    // Advisory: inject context for the LLM, don't block.
+    // Advisory heads-up for the reverse race: the human here (usually desktop)
+    // is about to act while the other surface (usually the Slack bot) is
+    // mid-turn on this session. Desktop wins, so never block — just warn.
+    // systemMessage surfaces to the human; additionalContext tells the model,
+    // so it can pause and ask rather than silently clobbering the in-flight turn.
+    const warn =
+      `⚠️ the ${other.surface} session is running on this session right now ` +
+      `(pid ${other.pid}${other.cwd ? `, cwd ${other.cwd}` : ""}). ` +
+      `Acting now may clobber its in-flight turn.`;
     process.stdout.write(
       JSON.stringify({
+        systemMessage: warn,
         hookSpecificOutput: {
           hookEventName: payload.hook_event_name ?? "UserPromptSubmit",
-          additionalContext: msg,
+          additionalContext: warn,
         },
       }),
     );
     return;
   }
+
+  const msg =
+    `⚠️ CONCURRENCY LOCK: session ${sessionId} is being driven from ` +
+    `"${other.surface}" (pid ${other.pid}${other.cwd ? `, cwd ${other.cwd}` : ""}). ` +
+    `Two drivers on one session corrupt its transcript. Pause and coordinate, ` +
+    `or stop the ${other.surface} session first.`;
 
   // Block: exit 2 with the reason on stderr (Claude Code's generic blocking
   // convention — blocks the prompt on UserPromptSubmit, the tool on PreToolUse).

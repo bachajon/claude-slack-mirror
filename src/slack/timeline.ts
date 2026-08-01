@@ -235,24 +235,34 @@ export class Timeline {
     // appended first so nothing is dropped at the end of a turn.
     const pieces = final?.markdown ? chunkText(final.markdown) : [];
     const tail = pieces.pop();
-    for (const piece of pieces) {
+    try {
+      for (const piece of pieces) {
+        await this.#enqueue(() =>
+          this.#client.chat.appendStream({
+            channel: this.#channel,
+            ts,
+            chunks: [{ type: "markdown_text", text: piece }] as never,
+          }),
+        );
+      }
+
       await this.#enqueue(() =>
-        this.#client.chat.appendStream({
+        this.#client.chat.stopStream({
           channel: this.#channel,
           ts,
-          chunks: [{ type: "markdown_text", text: piece }] as never,
+          ...(tail ? { chunks: [{ type: "markdown_text", text: tail }] as never } : {}),
+          ...(final?.blocks ? { blocks: final.blocks as never } : {}),
         }),
       );
+    } catch (error) {
+      // If Slack already closed this stream server-side there is nothing left
+      // to flush or stop; swallow that. Anything else is a real failure.
+      const slackError = (error as { data?: { error?: string } })?.data?.error ?? "";
+      if (!/message_not_in_streaming_state|not_in_streaming|message_not_found/i.test(slackError)) {
+        throw error;
+      }
+      console.log(`[timeline] stop on already-closed stream (${slackError}); ignoring`);
     }
-
-    await this.#enqueue(() =>
-      this.#client.chat.stopStream({
-        channel: this.#channel,
-        ts,
-        ...(tail ? { chunks: [{ type: "markdown_text", text: tail }] as never } : {}),
-        ...(final?.blocks ? { blocks: final.blocks as never } : {}),
-      }),
-    );
   }
 
   /**
@@ -301,8 +311,27 @@ export class Timeline {
         }),
       );
     } catch (error) {
-      // Retry once without markup before giving up on the content.
       const slackError = (error as { data?: { error?: string } })?.data?.error ?? "";
+
+      // Stale stream: Slack closed it server-side (idle timeout, or a concurrent
+      // stop on the same thread — e.g. a mirror tail and a live turn sharing one
+      // thread). Our #ts is dead, so reopen a fresh stream and replay this batch
+      // once. Without this the append throws unhandled and the whole reply
+      // vanishes; the turn only appears to "crash".
+      if (/message_not_in_streaming_state|not_in_streaming|message_not_found/i.test(slackError)) {
+        console.log(`[timeline] ${slackError}; reopening stream`);
+        this.#ts = undefined;
+        this.#streamedChars = 0;
+        await this.start();
+        const fresh = this.#ts!;
+        this.#streamedChars += size;
+        await this.#enqueue(() =>
+          this.#client.chat.appendStream({ channel: this.#channel, ts: fresh, chunks: chunks as never }),
+        );
+        return;
+      }
+
+      // Retry once without markup before giving up on the content.
       const isMarkupProblem = /invalid_blocks|invalid_arguments|markdown/i.test(slackError);
       const textChunks = chunks.filter((c) => c.type === "markdown_text");
       if (!isMarkupProblem || textChunks.length === 0) throw error;

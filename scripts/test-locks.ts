@@ -43,6 +43,40 @@ try {
   release(S1, { surface: "slack", pid: process.pid });
   assert.equal(conflict(S1, "desktop"), null, "release should clear the claim");
 
+  // --- takeover: evicts the other surface's real process, spares siblings ---
+  const { spawn } = await import("node:child_process");
+  const { handleCommand } = await import("../src/slack/commands.js");
+  const S3 = "sess-3333";
+  const victim = spawn("sleep", ["30"], { stdio: "ignore" });
+  try {
+    acquire(S3, { surface: "desktop", pid: victim.pid!, cwd: "/tmp/desktop" });
+    assert.ok(conflict(S3, "slack"), "precondition: slack sees the live desktop claim");
+
+    const res = await handleCommand("takeover", {
+      cwd: "/tmp",
+      overrides: {},
+      stopMirror: () => false,
+      currentSessionId: async () => S3,
+    });
+    assert.ok(res?.text?.includes("Took over"), `takeover should confirm, got ${JSON.stringify(res)}`);
+
+    await new Promise((r) => setTimeout(r, 200)); // let SIGTERM land
+    let victimAlive = true;
+    try {
+      process.kill(victim.pid!, 0);
+    } catch {
+      victimAlive = false;
+    }
+    assert.equal(victimAlive, false, "takeover must SIGTERM the other surface's process");
+    assert.equal(conflict(S3, "slack"), null, "takeover must clear the desktop conflict");
+  } finally {
+    try {
+      victim.kill("SIGKILL");
+    } catch {
+      /* already gone */
+    }
+  }
+
   // --- hook-config install/validate logic (pure) ---
   const HP = "/repo/dist/hook.js";
   const existing = { apiKeyHelper: "keep-me", hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "other-tool" }] }] } };

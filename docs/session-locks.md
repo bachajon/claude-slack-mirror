@@ -103,21 +103,17 @@ The bot holds its claim only for the **duration of a turn** (acquired when the
 turn starts, released when it ends). Between Slack turns the session is free for
 the desktop. Since the clobber is a concurrent-*write* race and Slack turns are
 short, per-turn exclusion is sufficient. The desktop's claim, by contrast, lives
-as long as its tab is open — so **while your desktop tab is open on session S, a
-Slack turn on S is blocked** until you stop it there or take over (below).
+as long as its tab is open — so **while your desktop tab is open on session S, the
+Slack thread for S is read-only.**
 
-### Take-over / remote stop
+### Desktop wins: Slack is read-only while a desktop session is live
 
-Because each claim carries the holder's `pid`, `takeOver(sessionId)` sends
-`SIGINT` to the current holder — exactly like pressing **Esc**: it aborts the
-holder's active turn and drops the claim.
-
-This is surfaced in Slack: when a turn would collide with another live driver,
-the bot posts a **Take over / Cancel** card instead of running (`src/slack/app.ts`,
-`promptTakeover`). *Take over* SIGINTs the other driver and runs your turn;
-*Cancel* leaves it alone; no response within the approval timeout auto-cancels.
-Note this interrupts the active *turn*; it does not close a persistently-open
-desktop tab, which re-registers on its next event.
+Slack never interrupts the desktop. When a Slack message arrives for a session
+another surface is live on, the bot **refuses the turn and posts a read-only
+notice** instead of running (`src/slack/app.ts`, the `conflict()` gate). The
+thread still mirrors — you can watch — but it won't drive. Once the desktop app
+closes and the session's claim is gone (released on `SessionEnd`, or reaped when
+its pid dies / the backstop TTL lapses), the next Slack message drives normally.
 
 ## Install
 

@@ -4,6 +4,7 @@ import { ApprovalRegistry } from "../approval/registry.js";
 import { approvalBlocks, userQuestionBlocks, taskCard } from "../slack/blocks.js";
 import type { Timeline } from "../slack/timeline.js";
 import { acquire, release, conflict } from "./lock.js";
+import { midTurn } from "./mirror.js";
 
 export interface RunnerDeps {
   cwd: string;
@@ -120,25 +121,36 @@ export async function runTurn(
 
     console.log(`[gate] awaiting Slack approval for ${toolName} (id=${request.id})`);
     await deps.postApproval(blocks);
-    const { decision: resolvedDecision, userAnswer } = await decision;
-    console.log(`[gate] ${toolName} -> ${resolvedDecision}`);
+    const { decision: resolvedDecision, userAnswer, answers, timedOut } = await decision;
+    console.log(`[gate] ${toolName} -> ${resolvedDecision}${timedOut ? " (timeout)" : ""}`);
 
     if (resolvedDecision === "deny") {
-      return {
-        behavior: "deny",
-        message: "The operator denied this action in Slack.",
-      };
+      // A timeout is not a denial — say so, or Claude reads a plain "no one
+      // answered" as an active rejection. For a timed-out question, tell it to
+      // stop waiting and continue rather than re-asking into the void.
+      const message = !timedOut
+        ? "The operator denied this action in Slack."
+        : toolName === "AskUserQuestion"
+          ? "No answer was given in Slack within the time limit. Do not re-ask; proceed with a sensible default or continue in plain text."
+          : "No response in Slack within the time limit; treating as not approved.";
+      return { behavior: "deny", message };
     }
 
-    // For AskUserQuestion, pass the selected option back to Claude as the
-    // tool answer so it knows what the user chose.
-    if (toolName === "AskUserQuestion" && userAnswer) {
-      const input = toolInput as { questions?: { question: string }[] };
-      const answers: Record<string, string> = {};
-      if (input.questions?.length) {
-        answers[input.questions[0].question] = userAnswer;
+    // For AskUserQuestion, pass the selected options back to Claude as the tool
+    // answer so it knows what the user chose. Multi-question calls arrive with a
+    // complete answers map; single-question (incl. free-text) with one label.
+    if (toolName === "AskUserQuestion") {
+      if (answers && Object.keys(answers).length > 0) {
+        return { behavior: "allow", updatedInput: { ...toolInput, answers } };
       }
-      return { behavior: "allow", updatedInput: { ...toolInput, answers } };
+      if (userAnswer) {
+        const input = toolInput as { questions?: { question: string }[] };
+        const map: Record<string, string> = {};
+        if (input.questions?.length) {
+          map[input.questions[0].question] = userAnswer;
+        }
+        return { behavior: "allow", updatedInput: { ...toolInput, answers: map } };
+      }
     }
 
     return { behavior: "allow", updatedInput: toolInput };
@@ -172,10 +184,13 @@ export async function runTurn(
   // the settings.json hook: this fires even if the SDK doesn't run lifecycle
   // hooks for a programmatic query. Keyed on our own pid, released below.
   if (sessionId) {
+    // A desktop claim is whole-session (held while a tab is merely open), so
+    // presence alone would cry clobber over an idle tab. Only a turn actually
+    // in flight on the transcript is a real clobber risk — take turns freely.
     const other = conflict(sessionId, "slack");
-    if (other) {
+    if (other && midTurn(deps.cwd, sessionId)) {
       console.warn(
-        `[lock] session ${sessionId} also live on "${other.surface}" (pid ${other.pid}) — transcript clobber risk`,
+        `[lock] session ${sessionId} is mid-turn on "${other.surface}" (pid ${other.pid}) — transcript clobber risk`,
       );
     }
     acquire(sessionId, { surface: "slack", pid: process.pid, cwd: deps.cwd });
