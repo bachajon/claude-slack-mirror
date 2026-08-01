@@ -162,6 +162,22 @@ export class ApprovalRegistry {
     return this.#pending.get(id)?.request;
   }
 
+  /**
+   * The pending `AskUserQuestion` for a thread, if the agent is blocked on one.
+   * Slack has no free-text button, so the tool's implicit "Other" option can
+   * only be answered by typing in the thread; this lets the message handler
+   * spot that a typed reply should resolve the question rather than start a
+   * new turn. Only one approval is ever pending per thread (turns serialize).
+   */
+  pendingQuestion(sessionKey: string): ApprovalRequest | undefined {
+    for (const entry of this.#pending.values()) {
+      if (entry.request.sessionKey === sessionKey && entry.request.toolName === "AskUserQuestion") {
+        return entry.request;
+      }
+    }
+    return undefined;
+  }
+
   /** Deny everything outstanding for a session, e.g. on shutdown. */
   denyAll(sessionKey: string): void {
     for (const [id, entry] of this.#pending) {

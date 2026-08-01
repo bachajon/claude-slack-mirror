@@ -1,9 +1,9 @@
 import bolt from "@slack/bolt";
 import { getSessionInfo } from "@anthropic-ai/claude-agent-sdk";
 import { createServer, type Server } from "node:http";
-import { readFile, stat, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { readFile, readdir, stat, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { tmpdir } from "node:os";
+import { tmpdir, homedir } from "node:os";
 import type { Config } from "../config.js";
 import { ApprovalRegistry } from "../approval/registry.js";
 import { SessionStore } from "../session/store.js";
@@ -273,6 +273,46 @@ export function createApp(config: Config): SlackMirrorApp {
   }
 
   /**
+   * The permission mode a CLI session was left in, read from its transcript.
+   *
+   * Claude Code stamps the live mode as a top-level `permissionMode` on
+   * `permission-mode` / `user` entries; getSessionMessages only surfaces
+   * message bodies and drops it, so scan the raw JSONL and take the last value.
+   * bypassPermissions maps to undefined: a remote gate should still gate, and
+   * the runner has no dangerouslySkip flag anyway — so it falls back to default.
+   *
+   * ponytail: snapshot at attach, not a live follow. Toggling the CLI session's
+   * mode later won't propagate; re-attach or send `mode <x>` in the thread.
+   */
+  async function hostPermissionMode(
+    sessionId: string,
+  ): Promise<ThreadOverrides["permissionMode"]> {
+    const projects = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
+    let file: string | undefined;
+    for (const dir of await readdir(projects).catch(() => [])) {
+      const candidate = join(projects, dir, `${sessionId}.jsonl`);
+      if (await stat(candidate).then(() => true, () => false)) {
+        file = candidate;
+        break;
+      }
+    }
+    if (!file) return undefined;
+
+    let mode: string | undefined;
+    for (const line of (await readFile(file, "utf8")).split("\n")) {
+      if (!line.includes('"permissionMode"')) continue;
+      try {
+        const m = (JSON.parse(line) as { permissionMode?: unknown }).permissionMode;
+        if (typeof m === "string") mode = m;
+      } catch {
+        // Partial/corrupt line — keep the last good mode.
+      }
+    }
+    const SUPPORTED = ["default", "plan", "acceptEdits", "auto", "dontAsk"];
+    return SUPPORTED.includes(mode ?? "") ? (mode as ThreadOverrides["permissionMode"]) : undefined;
+  }
+
+  /**
    * Create a Slack thread that mirrors a session, replay recent history into
    * it, and bind it so replies drive that session. Called by the control
    * endpoint (the `attach-slack` skill), not from Slack — that keeps every
@@ -282,6 +322,7 @@ export function createApp(config: Config): SlackMirrorApp {
     const info = await getSessionInfo(req.sessionId);
     if (!info) return { ok: false, error: `No session ${req.sessionId} found on this machine.` };
     const sessionCwd = info.cwd ?? req.cwd ?? config.cwd;
+    const hostMode = await hostPermissionMode(req.sessionId);
 
     // Safeguard: one live thread per session. Reject unless force relocates it.
     const existing = await sessions.findBySession(req.sessionId);
@@ -308,16 +349,25 @@ export function createApp(config: Config): SlackMirrorApp {
     if (!channel) return { ok: false, error: "Could not open a DM to the operator." };
 
     const title = info.customTitle ?? info.summary ?? "untitled";
+    const modeLine = hostMode ? `:lock: mode: \`${hostMode}\` (inherited from the session)\n` : "";
     const parent = await app.client.chat.postMessage({
       channel,
       markdown_text:
         `:link: *Attached a session to this thread*\n_${title}_\n` +
-        `:file_folder: \`${sessionCwd}\`\n\`${req.sessionId}\`\n\n` +
+        `:file_folder: \`${sessionCwd}\`\n\`${req.sessionId}\`\n${modeLine}\n` +
         "New turns appear here live. This thread is *two-way*: messages you " +
         "send here run as live turns in this session and write its transcript.",
     });
     const threadTs = parent.ts;
     if (!threadTs) return { ok: false, error: "Slack did not return a thread timestamp." };
+
+    // Match the mode the CLI session was left in, so an AUTO session isn't
+    // silently downgraded to default (gate-everything) when driven from Slack.
+    // A `mode` command in the thread still overrides this afterward.
+    if (hostMode) {
+      const key = SessionStore.key(channel, threadTs);
+      overrides.set(key, { ...(overrides.get(key) ?? {}), permissionMode: hostMode });
+    }
 
     // One-time replay of recent history, chunked to fit Slack.
     const replay = await renderMessages({
@@ -387,6 +437,13 @@ export function createApp(config: Config): SlackMirrorApp {
 
   /** Threads currently blocked on a human decision. */
   const pendingApprovalThreads = new Set<string>();
+
+  /**
+   * The Slack message showing each thread's live approval card, so a typed
+   * answer to an AskUserQuestion can update it in place instead of leaving
+   * dead buttons behind.
+   */
+  const approvalCards = new Map<string, { channel: string; ts: string }>();
 
   /** Per-thread model / permission-mode overrides set via commands. */
   const overrides = new Map<string, ThreadOverrides>();
@@ -492,6 +549,32 @@ export function createApp(config: Config): SlackMirrorApp {
       return;
     }
 
+    // A pending AskUserQuestion has no free-text button in Slack, so its
+    // implicit "Other" option can only be answered by typing here. This must
+    // run BEFORE the turn lock: the turn that asked still holds that lock,
+    // blocked inside canUseTool, so a queued message would never be read.
+    const pendingQuestion = approvals.pendingQuestion(lockKey);
+    if (pendingQuestion && files.length === 0 && e.text?.trim()) {
+      const answer = e.text.trim();
+      const request = approvals.resolve(pendingQuestion.id, "allow-once", answer);
+      if (request) {
+        console.log(`[answer] free-text -> ${pendingQuestion.id}`);
+        const card = approvalCards.get(lockKey);
+        if (card) {
+          await client.chat
+            .update({
+              channel: card.channel,
+              ts: card.ts,
+              text: "Answered",
+              blocks: resolvedApprovalBlocks(request, "allow-once", e.user, answer) as never,
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+      // resolve() raced the timeout — fall through and treat as a normal turn.
+    }
+
     // Text commands (help/sessions/mirror/model/mode/project) are answered directly
     // and never reach the agent.
     const threadOverrides = overrides.get(lockKey) ?? {};
@@ -592,14 +675,19 @@ export function createApp(config: Config): SlackMirrorApp {
         // mid-append. Close the timeline with the approval card, then a fresh
         // timeline opens on the next append after the decision resolves.
         if (timeline.isOpen) {
+          // stopStream attaches the card to this same message; grab its ts
+          // before stop() clears it, so a typed answer can update the card.
+          const cardTs = timeline.ts;
           await timeline.stop({ blocks });
+          if (cardTs) approvalCards.set(lockKey, { channel: e.channel, ts: cardTs });
         } else {
-          await client.chat.postMessage({
+          const posted = await client.chat.postMessage({
             channel: e.channel,
             thread_ts: threadTs,
             text: e.user ? `<@${e.user}> approval required` : "Approval required",
             blocks: blocks as never,
           });
+          if (posted.ts) approvalCards.set(lockKey, { channel: e.channel, ts: posted.ts });
         }
       };
 
@@ -690,6 +778,7 @@ export function createApp(config: Config): SlackMirrorApp {
       } finally {
         activeTurns.delete(lockKey);
         pendingApprovalThreads.delete(lockKey);
+        approvalCards.delete(lockKey);
         if (attachmentDir) await rm(attachmentDir, { recursive: true, force: true }).catch(() => {});
         await client.assistant.threads
           .setStatus({ channel_id: e.channel, thread_ts: threadTs, status: "" })

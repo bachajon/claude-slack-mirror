@@ -178,7 +178,9 @@ export function userQuestionBlocks(
     const q = questions[0];
     const optionElements = q.options.slice(0, 4).map((opt, idx) => ({
       type: "button" as const,
-      text: { type: "plain_text" as const, text: opt.label },
+      // Slack rejects the whole payload if button text exceeds 75 chars, which
+      // would make the approval card fail to post and hang the turn.
+      text: { type: "plain_text" as const, text: truncate(opt.label, 75) },
       ...(idx === 0 ? { style: "primary" as const } : {}),
       action_id: `${APPROVAL_ACTION_ID}_option_${idx}`,
       value: encodeApprovalValue({

@@ -127,7 +127,11 @@ export async function runTurn(
     toolInput: Record<string, unknown>,
   ): Promise<PermissionResult> => {
     const sessionKey = deps.sessionKey;
-    console.log(`[gate] canUseTool fired: ${toolName}`);
+    console.log(
+      `[gate] canUseTool fired: name=${JSON.stringify(toolName)} inputType=${typeof toolInput} keys=${
+        toolInput && typeof toolInput === "object" ? Object.keys(toolInput).join(",") : "-"
+      }`,
+    );
 
     if (deps.approvals.isAlwaysAllowed(sessionKey, toolName, toolInput)) {
       console.log(`[gate] ${toolName} already always-allowed for this thread`);
@@ -174,6 +178,7 @@ export async function runTurn(
   let interrupted = false;
   let compacted = false;
   const artifacts = new Set<string>();
+  console.log(`[turn] permissionMode=${deps.permissionMode ?? "default"} resume=${input.resumeSessionId ?? "new"}`);
   const response = query({
     prompt: input.prompt,
     options: {
