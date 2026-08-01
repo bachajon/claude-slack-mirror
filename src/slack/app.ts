@@ -151,6 +151,13 @@ export function createApp(config: Config): SlackMirrorApp {
 
   /** Live transcript tails, keyed by thread. */
   const mirrors = new Map<string, SessionMirror>();
+  /**
+   * Per-mirror graceful finalize: complete any card still rendering before the
+   * Slack stream is abandoned, so a teardown (bot restart, unmirror, re-attach)
+   * doesn't strand a spinning "thinking"/tool card on a message the next
+   * process can no longer touch. mirror.stop() alone only kills the poll timer.
+   */
+  const mirrorTeardowns = new Map<string, () => Promise<void>>();
 
   /** Start (or restart) a transcript tail for one thread. */
   function beginMirror(
@@ -160,7 +167,7 @@ export function createApp(config: Config): SlackMirrorApp {
     sessionCwd: string,
   ): void {
     const key = SessionStore.key(channel, threadTs);
-    mirrors.get(key)?.stop();
+    void mirrorTeardowns.get(key)?.(); // finalize a prior mirror's open cards first
 
     // Mirrored turns drive a Timeline, exactly like turns we run ourselves.
     // Posting discrete messages instead would flatten every tool call to a
@@ -168,6 +175,7 @@ export function createApp(config: Config): SlackMirrorApp {
     // which surface started it.
     let timeline: Timeline | undefined;
     const cards = new Map<string, { title: string; details?: string }>();
+    const inFlight = new Set<string>(); // tool ids still in_progress, for teardown finalize
     let idle: NodeJS.Timeout | undefined;
 
     const closeTimeline = async (): Promise<void> => {
@@ -175,6 +183,7 @@ export function createApp(config: Config): SlackMirrorApp {
       const open = timeline;
       timeline = undefined;
       cards.clear();
+      inFlight.clear();
       await open?.stop().catch(() => {});
     };
 
@@ -255,11 +264,13 @@ export function createApp(config: Config): SlackMirrorApp {
           for (const tool of entry.toolUses) {
             const card = taskCard(tool.name, tool.input);
             cards.set(tool.id, card);
+            inFlight.add(tool.id);
             await timeline.task({ id: tool.id, ...card, status: "in_progress" });
           }
           for (const result of entry.toolResults) {
             const card = cards.get(result.toolUseId);
             if (!card) continue;
+            inFlight.delete(result.toolUseId);
             await timeline.task({
               id: result.toolUseId,
               ...card,
@@ -272,8 +283,32 @@ export function createApp(config: Config): SlackMirrorApp {
         }
       },
     });
+    // Finalize dangling cards before the stream is abandoned, so a teardown
+    // never leaves a "thinking"/tool card spinning on an untouchable message.
+    const teardown = async (): Promise<void> => {
+      mirror.stop();
+      if (!timeline) {
+        console.log(`[mirror] teardown ${key}: no open stream`);
+        return;
+      }
+      const hadStatus = statusOpen;
+      const pending = inFlight.size;
+      if (statusOpen) {
+        statusOpen = false;
+        await timeline
+          .task({ id: DESKTOP_STATUS_ID, title: "🖥️ desktop · paused", status: "complete" })
+          .catch(() => {});
+      }
+      for (const id of inFlight) {
+        await timeline.task({ id, ...(cards.get(id) ?? { title: "(interrupted)" }), status: "complete" }).catch(() => {});
+      }
+      await closeTimeline();
+      console.log(`[mirror] teardown ${key}: finalized status=${hadStatus} tools=${pending}`);
+    };
+
     mirror.start();
     mirrors.set(key, mirror);
+    mirrorTeardowns.set(key, teardown);
     console.log(`[mirror] started for ${sessionId} in ${key}`);
   }
 
@@ -374,7 +409,8 @@ export function createApp(config: Config): SlackMirrorApp {
         };
       }
       const oldKey = SessionStore.key(existing.channel, existing.threadTs);
-      mirrors.get(oldKey)?.stop();
+      await mirrorTeardowns.get(oldKey)?.();
+      mirrorTeardowns.delete(oldKey);
       mirrors.delete(oldKey);
       await sessions.remove(existing.channel, existing.threadTs);
       console.log(`[attach] relocating ${req.sessionId} from ${oldKey}`);
@@ -640,7 +676,8 @@ export function createApp(config: Config): SlackMirrorApp {
             stopMirror: () => {
               const existing = mirrors.get(lockKey);
               if (!existing) return false;
-              existing.stop();
+              void mirrorTeardowns.get(lockKey)?.();
+              mirrorTeardowns.delete(lockKey);
               mirrors.delete(lockKey);
               void sessions.setMirrored(e.channel, threadTs, false);
               console.log(`[mirror] stopped for ${lockKey}`);
@@ -1130,7 +1167,10 @@ export function createApp(config: Config): SlackMirrorApp {
     }
     activeTurns.clear();
 
-    for (const mirror of mirrors.values()) mirror.stop();
+    // Finalize open mirror streams (complete dangling cards) before exit, so a
+    // restart doesn't strand a spinning card on an abandoned message.
+    await Promise.all([...mirrorTeardowns.values()].map((t) => t().catch(() => {})));
+    mirrorTeardowns.clear();
     mirrors.clear();
 
     control?.close();
