@@ -1,3 +1,4 @@
+import { ErrorCode } from "@slack/web-api";
 import type { WebClient } from "@slack/web-api";
 import type { AnyBlock } from "@slack/types";
 import type { AnyChunk } from "@slack/types";
@@ -26,35 +27,22 @@ function delay(ms: number): Promise<void> {
 /**
  * How long to wait before retrying, or null if the error isn't retryable.
  *
- * Rate limits and transient server errors are worth retrying; a malformed
- * request (`invalid_blocks`, `streaming_mode_mismatch`) will fail identically
- * every time and should surface immediately.
+ * Deliberately narrow: WebClient already retries transport failures via its
+ * `retryConfig`, and with the default `rejectRateLimitedCalls: false` it
+ * pauses its queue on a 429 and replays the call, so neither surfaces here.
+ * The one gap is a transient platform error — an `ok: false` body such as
+ * `internal_error` — which the SDK throws immediately. A malformed request
+ * (`invalid_blocks`, `streaming_mode_mismatch`) will fail identically every
+ * time and should surface immediately.
  */
 function retryDelayMs(error: unknown, attempt: number): number | null {
   if (attempt >= MAX_RETRIES) return null;
-  const e = error as {
-    code?: string;
-    data?: { error?: string; response_metadata?: { messages?: string[] } };
-    retryAfter?: number;
-    headers?: Record<string, string>;
-  };
-
-  if (e?.code === "slack_webapi_rate_limited" || e?.data?.error === "ratelimited") {
-    const retryAfter =
-      e.retryAfter ?? Number(e.headers?.["retry-after"] ?? e.headers?.["Retry-After"]);
-    return Number.isFinite(retryAfter) && retryAfter > 0
-      ? retryAfter * 1000
-      : 1000 * 2 ** attempt;
-  }
-
-  // Transient transport/server failures.
-  if (e?.code === "slack_webapi_request_error" || e?.code === "slack_webapi_platform_error") {
-    const slackError = e.data?.error ?? "";
-    if (/internal_error|service_unavailable|fatal_error|timeout/.test(slackError)) {
-      return 500 * 2 ** attempt;
-    }
-  }
-  return null;
+  const e = error as { code?: string; data?: { error?: string } };
+  if (e?.code !== ErrorCode.PlatformError) return null;
+  const slackError = e.data?.error ?? "";
+  return /internal_error|service_unavailable|fatal_error|timeout/.test(slackError)
+    ? 500 * 2 ** attempt
+    : null;
 }
 
 /**
@@ -87,9 +75,10 @@ export class Timeline {
   /**
    * Run an API call with pacing and retry.
    *
-   * A busy turn emits many appends in quick succession; without pacing that
-   * trips Slack's per-channel rate limit, and a 429 mid-stream would otherwise
-   * lose a chunk. Honors `Retry-After` when Slack supplies it.
+   * A busy turn emits many appends in quick succession; pacing keeps us under
+   * Slack's per-channel rate limit so 429s stay rare (WebClient absorbs any
+   * that still occur). The retry loop covers only transient platform errors,
+   * the one failure mode the SDK does not retry itself (see `retryDelayMs`).
    */
   async #call<T>(fn: () => Promise<T>): Promise<T> {
     const since = Date.now() - this.#lastSendAt;
