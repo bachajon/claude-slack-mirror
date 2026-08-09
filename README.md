@@ -6,7 +6,7 @@ Drive your **local** Claude agent sessions from a **Slack agent timeline** — a
 > gates (verified with real button taps), two-way session mirroring, Docker
 > deployment, offline catch-up. Single-operator by design. PRs welcome.
 
-**Contents:** [Features](#features) · [Why this exists](#why-this-exists) · [How it works](#how-it-works) · [Session interlock](#session-interlock-slack--desktop) · [Setup](#setup) · [Testing](#testing) · [Constraints](#constraints--open-questions)
+**Contents:** [Features](#features) · [Why this exists](#why-this-exists) · [How it works](#how-it-works) · [Session interlock](#session-interlock-slack--desktop) · [Desktop is a sibling](#claude-code-desktop-is-a-sibling-not-a-server) · [Setup](#setup) · [Testing](#testing) · [Constraints](#constraints--open-questions)
 
 ## Features
 
@@ -144,6 +144,55 @@ window while the session reads idle, they can still overlap. This is accepted as
 negligible for a single-operator tool — the interlock closes the common case
 (one surface visibly working while you message from the other), not a
 simultaneous double-send.
+
+## Claude Code Desktop is a sibling, not a server
+
+The "desktop" this interlock guards against is worth understanding, because it
+shapes why the interlock exists at all. (Reverse-engineered from the Claude
+Desktop bundle v1.26832.0, read-only — full write-up in
+[`docs/desktop-internals.md`](./docs/desktop-internals.md).)
+
+**The Code tab is not a webview of claude.ai/code — it's native React over a
+main-process `LocalSessionManager` that drives sessions via the bundled
+`@anthropic-ai/claude-agent-sdk` 0.3.222, the same SDK csm uses (`^0.3.220`).
+Architecturally, Desktop's Code tab and csm are siblings: both are Agent SDK
+hosts writing to the same on-disk store.** Desktop resolves transcripts from
+`${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/<encoded-cwd>/<session-id>.jsonl`
+— the docs' claim that Desktop keeps "separate session history" is true only of
+its sidebar metadata, not the transcripts. It can even `importCliSession()` a
+transcript your bot created and resume it against the *same* file.
+
+Three findings that bear directly on the design above:
+
+- **Desktop's main session loads `settingSources: ["user","project","local"]`,
+  so csm's `PreToolUse`/`SessionStart` hook genuinely fires inside a
+  Desktop-hosted session** — the premise [`src/hook.ts`](./src/hook.ts) depends
+  on is real, not hopeful. (Desktop's side-chats and summary forks use
+  `settingSources: []` and skip the hook, but they don't write the main
+  transcript either, so that's consistent.)
+
+- **Anthropic's own interlock is server-side worker-epoch fencing — and it
+  guards the wrong resource for our problem.** The Remote Control bridge issues a
+  monotonic `worker_epoch`; when a second worker registers, the server fences the
+  older one with HTTP 409 (`epoch superseded`). That cleanly arbitrates *who owns
+  the cloud stream to your phone* — but there is **no lock on the local JSONL** in
+  Desktop at all. Two SDK processes appending to one transcript is exactly the
+  race csm's advisory-claim interlock closes, and Desktop closes it *less* than
+  csm does. csm solved the half Anthropic left open; Anthropic solved a half csm
+  doesn't have.
+
+- **Killing a peer's session process is pointless — Anthropic reaches the same
+  conclusion.** Desktop's memory governor evicts idle sessions by *pausing*
+  (never killing) them, since a paused session just resumes from the shared
+  transcript. That's the same reasoning behind csm dropping its `takeover`
+  SIGTERM ([above](#session-interlock-slack--desktop)).
+
+The stronger idea worth stealing from Anthropic: an epoch **fence** rejects a
+superseded writer on its *next write*, eliminating the residual double-write
+window csm's presence/activity heuristic leaves open. csm has no server, but the
+bot's own session store could play that authority role for the bot's own
+surfaces. See [`docs/desktop-internals.md`](./docs/desktop-internals.md) for the
+full teardown, the CCR bridge protocol, and Desktop's resource model.
 
 ## Setup
 
