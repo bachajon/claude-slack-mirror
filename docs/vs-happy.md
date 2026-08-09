@@ -154,13 +154,27 @@ one-line rebuttal.
   surface at all.
 - **Zero client install, and it lands where the team already is.** A thread is
   shareable, searchable, and archived by an org that already trusts Slack.
-- **Shared-transcript interop with the local CLI/desktop**, including attaching
-  an already-running session (`attach-slack` skill → loopback `POST /attach`),
-  a read-only mirror mode that needs only a Slack token and no model credentials,
-  and bounded history backfill on attach.
-- **Cross-surface interlock.** Happy owns the session so it never had to solve
-  desktop-vs-remote contention; we did, with PID-liveness claims plus the
-  `end_turn` activity signal.
+- **Attaching an already-running session.** The `attach-slack` skill runs
+  *inside* the live session, reads `CLAUDE_CODE_SESSION_ID` + cwd, and POSTs to
+  the bot's loopback control server — the process keeps running and the thread
+  becomes two-way. Happy structurally cannot do this: every entry point routes
+  through `runClaude()`, which *launches* the agent, and there is no inbound
+  channel to adopt a running one. `happy resume <id>` takes a **Happy** session
+  id resolved against the relay, not a Claude one; the nearest equivalent is
+  `happy --resume <claude-uuid>` (Claude flag passthrough), which continues an
+  existing transcript but in a **new process** — you lose the running session.
+  Their remote-spawn story is the daemon, which only starts new sessions.
+- **Read-only mirror mode** (Slack token only, no model credentials) and bounded
+  history backfill on attach.
+- **Cross-surface interlock.** Happy hit the same problem and solved only the
+  observation half: `runClaude.ts`'s "remote-mode session scanner" file-watches
+  the JSONL to catch prompts *"because the user opened `claude --resume <id>` in
+  a terminal next to the running Happy session"*, forwarding them to the app with
+  content-based dedupe, plus a hook server for `--resume` session-id hand-offs.
+  That is essentially our `SessionMirror`. What they have no analogue for is the
+  contention half — no claim files, no `end_turn` gate, no deferral; the parallel
+  terminal is treated as a read-only source of prompts. And their scanner only
+  exists for a session Happy already owns.
 - **No third-party service in the path** beyond Slack — nothing of ours is
   hosted, nothing to self-host, no account, no key exchange, no QR pairing.
 - **Command-scoped always-allow** (above).
