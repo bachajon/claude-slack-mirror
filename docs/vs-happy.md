@@ -154,19 +154,28 @@ one-line rebuttal.
   surface at all.
 - **Zero client install, and it lands where the team already is.** A thread is
   shareable, searchable, and archived by an org that already trusts Slack.
-- **Attaching an already-running session.** The `attach-slack` skill runs
-  *inside* the live session, reads `CLAUDE_CODE_SESSION_ID` + cwd, and POSTs to
-  the bot's loopback control server — the process keeps running and the thread
-  becomes two-way. Happy structurally cannot do this: every entry point routes
-  through `runClaude()`, which *launches* the agent, and there is no inbound
-  channel to adopt a running one. `happy resume <id>` takes a **Happy** session
-  id resolved against the relay, not a Claude one; the nearest equivalent is
-  `happy --resume <claude-uuid>` (Claude flag passthrough), which continues an
-  existing transcript but in a **new process** — you lose the running session.
-  Their remote-spawn story is the daemon, which only starts new sessions.
+- **Attaching from inside a running session.** The `attach-slack` skill runs
+  *in* the live session, reads `CLAUDE_CODE_SESSION_ID` + cwd, and POSTs to the
+  bot's loopback control server — no terminal to switch to, no uuid to look up,
+  no second launch, and the binding can only ever name a session that exists
+  (which is why attach is deliberately CLI-only). Happy's nearest equivalent is
+  `happy --resume <claude-uuid>` (Claude flag passthrough), run from a terminal
+  with the uuid in hand. `happy resume <id>` is *not* it — that takes a **Happy**
+  session id resolved against the relay; their remote-spawn story is the daemon,
+  which only starts new sessions.
+
+  **Not** a difference: what happens to the original process. Neither side kills
+  it — we spawn a fresh `query({ resume })` per Slack turn (`runner.ts:166`) that
+  exits when the turn ends, and Happy runs one long-lived wrapper next to your
+  still-open terminal, which is exactly what its scanner is built for. Both add a
+  second driver alongside the first.
 - **Read-only mirror mode** (Slack token only, no model credentials) and bounded
   history backfill on attach.
-- **Cross-surface interlock.** Happy hit the same problem and solved only the
+- **Cross-surface interlock.** Note *why* we need one and they don't: our driver
+  is ephemeral-per-turn, so there is no process of ours to interrogate and
+  activity has to be inferred from the transcript (`end_turn`) plus PID-liveness
+  claims. Happy's long-lived wrapper is the authority for its own side and only
+  has to watch the other one. They hit the same problem and solved only the
   observation half: `runClaude.ts`'s "remote-mode session scanner" file-watches
   the JSONL to catch prompts *"because the user opened `claude --resume <id>` in
   a terminal next to the running Happy session"*, forwarding them to the app with
@@ -175,9 +184,54 @@ one-line rebuttal.
   contention half — no claim files, no `end_turn` gate, no deferral; the parallel
   terminal is treated as a read-only source of prompts. And their scanner only
   exists for a session Happy already owns.
-- **No third-party service in the path** beyond Slack — nothing of ours is
-  hosted, nothing to self-host, no account, no key exchange, no QR pairing.
+- **Nothing of ours to host** — no account, no key exchange, no QR pairing, no
+  relay to run or trust. But see below: that is not the same as "no third party
+  in the path," and on the self-hosting axis it is strictly worse than Happy.
 - **Command-scoped always-allow** (above).
+
+## Who owns the renderer — the deepest divergence
+
+Happy builds its own client. Ours is a Slack app. Almost every remaining
+difference is downstream of that.
+
+Their `how-it-works` doc gives contributors a standing instruction: *"Keep the
+server dumb. Don't add server features. Put your logic in the mobile app where it
+belongs… Do not build lots of logic into the CLI. Let the mobile app do the real
+work."* Our distribution is the exact inverse — ~4.2k LOC of daemon and **zero**
+lines of client. Happy (2) makes the cost visible: six of its seven packages
+(`state`, `ui`, `app`, `web`, `desktop`, `gym`) are client-side.
+
+What we buy by not owning the renderer: no app to build or ship to three
+platforms, no store review, no install step, push/mobile/desktop/search/archive
+for free, and a thread a teammate can be added to.
+
+What we pay: we render inside someone else's product and inherit its
+limits. Nearly everything in `limits.ts` and `timeline.ts` — fence-aware
+chunking, the ~12,000-char *cumulative* stream ceiling and rollover,
+`streaming_mode_mismatch`, the strip-markdown fallback, reopen-and-replay on
+`message_not_in_streaming_state` — is tax on borrowing Slack's renderer. And the
+ceiling is hard: no diff view, no file tree, no custom widgets, no voice UI.
+Slack's `agent_view` timeline is a genuinely good fit (real streaming, task
+cards, Block Kit approvals) and it is the reason this project renders better than
+every prior Slack bridge — but it is the *whole* budget. Happy can render
+anything it wants, because it wrote the surface.
+
+### Self-hosting: the asymmetry runs against us
+
+The "no service of ours" bullet above reads like an advantage and is partly the
+opposite. **Happy's dependency is optional; ours is structural.** Their relay is
+E2E encrypted, so it can be untrusted by design — and if that is not enough,
+`HAPPY_SERVER_URL` points the CLI and the app at a server you run, described as a
+two-minute setup of "only 900 lines." Happy (2) goes further: `npx happy2` is a
+fully self-hosted workspace, and there is no hosted version at all.
+
+Slack cannot be self-hosted. There is no configuration, no deployment, and no
+amount of care on our side that removes a third party who sees every prompt,
+response, tool call, diff, and image in plaintext, subject to workspace retention
+and admin export. For a personal tool that is an acceptable trade; for anyone who
+would reach for self-hosting, Happy answers the question and we cannot. This is
+the single strongest argument against this project's architecture, and it should
+be stated in the README rather than discovered.
 
 ## Happy (2) — the part worth reading twice
 
