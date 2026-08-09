@@ -38,6 +38,10 @@
   **single-message mode** (a fresh string-`prompt` query per turn, stitched by
   `resume`). That one choice is why Desktop has a warm pool and csm doesn't. See
   [§4.1](#41-streaming-input-mode-desktop-vs-one-shot-resume-csm).
+- The SDK's short-lived, now-**removed** "V2 session" API was aimed exactly at
+  the complexity this split turns on; csm's resume model already *is* the
+  ergonomic V2 was chasing, and Desktop's `forkSession` use ruled V2 out anyway.
+  See [§4.2](#42-the-road-not-taken-the-removed-sdk-v2-session-api).
 
 ## 1. What the Desktop app actually is
 
@@ -255,6 +259,53 @@ timeline, but feeds a fresh string prompt in and lets the query end. That single
 decision is why csm needs no governor, no warm-process cap, and no
 pause-don't-kill logic — and why it leans on `resume` + the `end_turn` interlock
 instead of a live input stream to stitch turns together.
+
+### 4.2 The road not taken: the removed SDK "V2 session" API
+
+There was almost a third option, and its short life explains *why* the §4.1 split
+exists at all. Agent SDK **0.2.x** shipped an experimental session API —
+`unstable_v2_createSession()` / `unstable_v2_resumeSession()` /
+`unstable_v2_prompt()`, returning an `SDKSession` with `send()` / `stream()` /
+`close()`. Its stated purpose was to **remove "the need for async generators and
+yield coordination"** so that "each turn was a separate `send()`/`stream()`
+cycle." Anthropic then **removed it in 0.3.142**
+([docs, now a tombstone](https://code.claude.com/docs/en/agent-sdk/typescript-v2-preview)),
+with the migration notice: use `query()` with **either** an
+`AsyncIterable<SDKUserMessage>` **or** `options.resume`. Those two fallbacks are
+exactly Desktop's path and csm's path.
+
+The thing V2 was trying to make ergonomic is precisely the cost Desktop pays and
+csm dodges. The removed docs' own V1 comparison spells it out: to do multi-turn
+in streaming input mode you must hand-write an `async function* createInputStream()`
+and "coordinate when to yield next message" — which is the `inputStream` Desktop's
+`LocalSessionManager` maintains by hand. So:
+
+| | Input model | Multi-turn ergonomics | Status |
+|---|---|---|---|
+| **V1 streaming input** (Desktop) | `AsyncIterable` you push into | Manual generator + yield coordination | Supported; the hard path |
+| **V1 resume** (csm) | Fresh `query({prompt: string, resume})` per turn | Each turn an independent call; no generator | Supported; the easy path |
+| **V2 session** (nobody) | `session.send()`/`session.stream()` | Separate send/stream cycle, no generator | **Removed at 0.3.142** |
+
+Two things fall out of this:
+
+- **csm and V2 were chasing the same goal from opposite directions.** V2's pitch —
+  "each turn a separate cycle, no async-generator coordination" — is *already*
+  what csm gets from process-per-turn + `resume`. Put the removed
+  `createSession/send/stream/resumeSession(id)/close` next to csm's "spawn
+  `query({prompt, resume})`, iterate, exit" and they're the same mental model;
+  csm just reached it on the primitive that survived. When V2 was deleted, csm had
+  nothing to migrate — it was already on `options.resume`.
+- **Desktop couldn't have used V2 even when it existed.** V2 explicitly **did not
+  support `forkSession`**, and Desktop's side-chats spawn with `forkSession: true`
+  ([§1](#1-what-the-desktop-app-actually-is)). Forking is V1-only, so a host that
+  forks is pinned to V1 streaming input — and Desktop hand-rolled the persistent
+  session layer (`inputStream` + `send` + `inputStream?.done()` as close) that
+  `SDKSession` would have handed it for free.
+
+Neither host ever ran V2 regardless: V2 lived only in 0.2.x, and both Desktop
+(0.3.222) and csm (`^0.3.220`) are 0.3.x. The lasting relevance is the framing —
+the SDK team tried to paper over the persistent-session complexity, pulled the
+patch, and left the two primitives these two projects each bet on.
 
 ## 5. Open questions / not yet verified
 
