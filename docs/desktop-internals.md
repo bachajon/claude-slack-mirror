@@ -33,6 +33,11 @@
   so **csm's `PreToolUse`/`SessionStart` hook fires inside Desktop-hosted
   sessions** — the premise `src/hook.ts` relies on is real. Side-chat and
   summary forks use `settingSources: []` and skip the hook.
+- Same `query()`, **opposite input model**: Desktop uses the SDK's **streaming
+  input mode** (a long-lived query fed by a per-session `inputStream`), csm uses
+  **single-message mode** (a fresh string-`prompt` query per turn, stitched by
+  `resume`). That one choice is why Desktop has a warm pool and csm doesn't. See
+  [§4.1](#41-streaming-input-mode-desktop-vs-one-shot-resume-csm).
 
 ## 1. What the Desktop app actually is
 
@@ -54,9 +59,12 @@ Concretely, `LocalSessionManager` (main-process, Electron):
   absent` — the same directory the CLI and csm use. It honors
   `CLAUDE_CONFIG_DIR` (its remote-cleanup shell helper literally runs
   `find -L "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/projects -name <id>.jsonl`).
-- **Spawns the SDK per session**, streaming input via the SDK `query()` API with
-  `resume: <cliSessionId>`, `canUseTool`, `includePartialMessages`, and a live
-  input stream. This is the same primitive as csm's `runTurn()`.
+- **Spawns the SDK per session** with `resume: <cliSessionId>`, `canUseTool`,
+  `includePartialMessages`, and — crucially — a **live input stream**: Desktop
+  uses the SDK's *streaming input mode* (an async-iterable `prompt` it pushes
+  messages into over the life of the query), where csm passes a one-shot string
+  `prompt` per turn. Same `query()` entry point, opposite input model; see
+  [§4.1](#41-streaming-input-mode-desktop-vs-one-shot-resume-csm).
 - **Imports CLI sessions on demand.** `listCliSessions()` + `importCliSession()`
   read a CLI transcript, sniff its `cwd` from the first ≤50 lines, register a
   Desktop session id (`ccd-…`) pointing at the *same* `<cliSessionId>.jsonl`,
@@ -204,6 +212,49 @@ under a memory budget; csm optimizes for **stateless, one-shot turns** with a
 hard `end_turn` gate. Desktop's pause-don't-kill eviction is, incidentally, the
 same conclusion csm reached when it removed its `takeover` SIGTERM — killing a
 peer's session process is pointless when the transcript is shared and resumable.
+
+### 4.1 Streaming input mode (Desktop) vs. one-shot resume (csm)
+
+The warm-pool-vs-stateless split above isn't a tuning choice — it falls out of
+how each host feeds the SDK. The `@anthropic-ai/claude-agent-sdk` `query()` takes
+its `prompt` in one of two shapes:
+
+- **Single-message mode** — `prompt` is a `string`. One query, one turn; the
+  process is expected to finish.
+- **Streaming input mode** — `prompt` is an `AsyncIterable<SDKUserMessage>` the
+  host pushes messages into over the life of the query, so one long-lived query
+  spans many user turns.
+
+**Desktop uses streaming input mode.** `LocalSessionManager` holds a per-session
+`inputStream` and drives the query with it (teardown paths call
+`c.inputStream?.done()`); the query stays open, which is precisely what there is
+to keep *warm* and to *pause* rather than kill.
+
+**csm uses single-message mode.** `runTurn()`
+([`src/session/runner.ts`](../src/session/runner.ts)) is typed
+`input: { prompt: string; resumeSessionId?: string }` and calls
+`query({ prompt: input.prompt, options: { resume: resumeSessionId, … } })`.
+Continuity comes entirely from the `resume` option pointing at the shared
+transcript — **not** from a persistent input stream. Each Slack message is a
+brand-new query that runs to completion and exits.
+
+Consequences of csm's choice, all visible in the code:
+
+| | Desktop (streaming input) | csm (one-shot resume) |
+|---|---|---|
+| Query lifetime | Long-lived, spans turns | One per turn, torn down |
+| Warm pool / eviction | Yes (`warmLifecycle`, governor) | None — nothing to keep warm |
+| Mid-turn message injection | Push into `inputStream` | Not possible — a new message is a new query (queued behind the thread lock) |
+| Interrupt | Stream control message | Out-of-band: `stop`/`interrupt` runs *before* the per-thread turn lock so it isn't queued behind what it cancels |
+| Images | Streamable as message content blocks | Downloaded and referenced in the string `prompt` |
+| Lifecycle hooks | Fire normally | csm notes the SDK may not run them "for a programmatic query", so it *also* `acquire()`s its claim directly (runner.ts) |
+
+So csm is **streaming *output*, not streaming *input***: it iterates
+`for await (const message of response)` to stream the assistant into Slack's
+timeline, but feeds a fresh string prompt in and lets the query end. That single
+decision is why csm needs no governor, no warm-process cap, and no
+pause-don't-kill logic — and why it leans on `resume` + the `end_turn` interlock
+instead of a live input stream to stitch turns together.
 
 ## 5. Open questions / not yet verified
 
